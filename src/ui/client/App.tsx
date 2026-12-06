@@ -1,10 +1,10 @@
 /**
  * @file App.tsx
- * @description 应用根组件：唯一状态源（DashboardState / F1 认证会话 / 路由 / 主题 / 抽屉 / 弹窗 / 提示条），
+ * @description 应用根组件：唯一状态源（DashboardState / F1 认证会话 / 3 级导航 / 主题 / 抽屉 / 弹窗 / Toast），
  * SSE 实时订阅，并向下分发统一动作封装。
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   AuthUserDto,
   DashboardStateDto,
@@ -12,54 +12,49 @@ import type {
   WorkflowTemplateItemDto,
 } from './types.ts';
 import { ApiHttpError, WorkbenchApiClient } from './WorkbenchApiClient.ts';
-import { Sidebar, type RouteKey } from './components/Sidebar.tsx';
-import { Topbar } from './components/Topbar.tsx';
-import { RunSummaryBar } from './components/RunSummaryBar.tsx';
-import { DetailDrawer, type DrawerContent } from './components/DetailDrawer.tsx';
-import { NewProposalModal } from './components/NewProposalModal.tsx';
-import { DecisionTimeline } from './components/DecisionTimeline.tsx';
-import { LoginView } from './components/LoginView.tsx';
+import { AppShell } from './components/AppShell.tsx';
+import { Buddy } from './components/Buddy.tsx';
 import { ChangePasswordModal } from './components/ChangePasswordModal.tsx';
-import { WorkspaceView } from './views/WorkspaceView.tsx';
-import { ProjectsHubView } from './views/ProjectsHubView.tsx';
-import { GateCenterView } from './views/GateCenterView.tsx';
-import { DagSupervisorView } from './views/DagSupervisorView.tsx';
-import { SandboxExplorerView } from './views/SandboxExplorerView.tsx';
-import { AuditRagView } from './views/AuditRagView.tsx';
-import { AdminGovernanceView } from './views/AdminGovernanceView.tsx';
-import { ComponentGalleryView } from './views/ComponentGalleryView.tsx';
+import { DecisionTimeline } from './components/DecisionTimeline.tsx';
+import { DetailDrawer, type DrawerContent } from './components/DetailDrawer.tsx';
+import { LoginView } from './components/LoginView.tsx';
+import { NewProposalModal } from './components/NewProposalModal.tsx';
+import { Toast, type ToastMessage } from './components/Toast.tsx';
+import { syncDynamicPersonas } from './lib/agentPersona.ts';
 import { stageMeta } from './lib/display.ts';
+import { normalizeLocation, parseHash, toHash, type NavLocation } from './lib/navigation.ts';
 import { derivePerspective } from './lib/perspective.ts';
+import { AdminGovernanceView } from './views/AdminGovernanceView.tsx';
+import { AgentDialogueView } from './views/AgentDialogueView.tsx';
+import { AgentStudioView } from './views/AgentStudioView.tsx';
+import { AuditRagView } from './views/AuditRagView.tsx';
+import { ComponentGalleryView } from './views/ComponentGalleryView.tsx';
+import { DagSupervisorView } from './views/DagSupervisorView.tsx';
+import { DeliverablesView } from './views/DeliverablesView.tsx';
+import { GateCenterView } from './views/GateCenterView.tsx';
+import { ProcessView } from './views/ProcessView.tsx';
+import { ProjectsHubView } from './views/ProjectsHubView.tsx';
+import { SandboxExplorerView } from './views/SandboxExplorerView.tsx';
+import { WorkflowBuilderView } from './views/WorkflowBuilderView.tsx';
+import { WorkspaceView } from './views/WorkspaceView.tsx';
 
 const apiClient = new WorkbenchApiClient();
 
 type AuthMode = 'loading' | 'authenticated' | 'unauthenticated' | 'demo_mode';
 
-const VALID_ROUTES: ReadonlyArray<RouteKey> = [
-  'projects',
-  'workspace',
-  'gate-center',
-  'dag-supervisor',
-  'sandbox-explorer',
-  'audit-rag',
-  'admin-governance',
-  'gallery',
-];
-
-function routeFromHash(): RouteKey {
-  const hash = window.location.hash.replace(/^#\/?/, '').trim();
-  return VALID_ROUTES.includes(hash as RouteKey) ? (hash as RouteKey) : 'workspace';
-}
-
 export function App() {
   const [state, setState] = useState<DashboardStateDto | null>(null);
-  const [route, setRoute] = useState<RouteKey>(routeFromHash);
+  const [routeTarget, setRouteTarget] = useState<NavLocation | 'gallery'>(() =>
+    parseHash(window.location.hash),
+  );
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
   const [sseConnected, setSseConnected] = useState(false);
-  const [banner, setBanner] = useState<{ message: string; type: 'error' | 'success' } | null>(null);
+  const [toast, setToast] = useState<ToastMessage | null>(null);
+  const toastSeqRef = useRef(0);
   const [drawer, setDrawer] = useState<DrawerContent | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [auditExpanded, setAuditExpanded] = useState(false);
+  const [dialogueStageFocus, setDialogueStageFocus] = useState<string | null>(null);
 
   // F1/P0-2 认证状态机
   const [authMode, setAuthMode] = useState<AuthMode>('loading');
@@ -71,10 +66,12 @@ export function App() {
   const [templates, setTemplates] = useState<ReadonlyArray<WorkflowTemplateItemDto>>([]);
 
   const showBanner = useCallback((message: string, type: 'error' | 'success') => {
-    setBanner({ message, type });
+    toastSeqRef.current += 1;
+    setToast({ id: toastSeqRef.current, message, type });
   }, []);
 
   const applyState = useCallback((next: DashboardStateDto) => {
+    syncDynamicPersonas(next.agentProfiles, next.run?.blueprintSnapshot);
     setState(next);
   }, []);
 
@@ -82,7 +79,7 @@ export function App() {
     applyState(await apiClient.fetchDashboardState());
   }, [applyState]);
 
-  /** 统一动作封装：调用 API → 应用返回的最新状态 → 失败弹错误条 */
+  /** 统一动作封装：调用 API → 应用返回的最新状态 → 失败弹轻提示 */
   const act = useCallback(
     async (fn: () => Promise<DashboardStateDto>, successMessage?: string) => {
       try {
@@ -93,7 +90,7 @@ export function App() {
         }
         return next;
       } catch (err) {
-        showBanner(err instanceof Error ? err.message : '操作失败', 'error');
+        showBanner(err instanceof Error ? err.message : '操作没成功，请再试一次', 'error');
         return null;
       }
     },
@@ -116,7 +113,7 @@ export function App() {
     });
   }, []);
 
-  // 启动认证初始化：先探测 /api/auth/me，未登录则探测是否支持默认演示投影，否则切入 LoginView
+  // 启动认证初始化
   useEffect(() => {
     let cancelled = false;
     const bootstrap = async () => {
@@ -167,7 +164,7 @@ export function App() {
     };
   }, [applyState]);
 
-  // P1-1：SSE 订阅绑定当前 actorId 与 activeRunId，切项目/立项/身份切换自动关闭旧连接重连并消费增量帧
+  // SSE 订阅绑定当前 actorId 与 activeRunId
   const actorId = state?.rbacContext?.currentUser.userId;
   const activeRunId = state?.run?.runId;
   useEffect(() => {
@@ -178,7 +175,7 @@ export function App() {
     }
     const unsubscribe = apiClient.subscribeRealtimeEventStream(
       (nextState) => {
-        setState(nextState);
+        applyState(nextState);
       },
       (connected) => setSseConnected(connected),
       activeRunId,
@@ -220,9 +217,9 @@ export function App() {
     return () => {
       unsubscribe();
     };
-  }, [authMode, mustChangePassword, actorId, activeRunId]);
+  }, [authMode, mustChangePassword, actorId, activeRunId, applyState]);
 
-  // P1-1：动态拉取后端可用 YAML 工作流模板列表
+  // 动态拉取后端可用 YAML 工作流模板列表
   useEffect(() => {
     if (authMode === 'loading' || authMode === 'unauthenticated' || mustChangePassword) {
       return;
@@ -244,7 +241,7 @@ export function App() {
   }, [authMode, mustChangePassword, actorId]);
 
   useEffect(() => {
-    const handler = () => setRoute(routeFromHash());
+    const handler = () => setRouteTarget(parseHash(window.location.hash));
     window.addEventListener('hashchange', handler);
     return () => window.removeEventListener('hashchange', handler);
   }, []);
@@ -253,9 +250,23 @@ export function App() {
     document.documentElement.dataset.theme = theme;
   }, [theme]);
 
-  const switchRoute = useCallback((next: RouteKey) => {
-    setRoute(next);
-    window.location.hash = `#/${next}`;
+  const navigate = useCallback((loc: NavLocation) => {
+    const next = normalizeLocation(loc);
+    setRouteTarget(next);
+    window.location.hash = toHash(next);
+  }, []);
+
+  const openDialogues = useCallback(
+    (stageId?: string) => {
+      setDialogueStageFocus(stageId ?? null);
+      navigate({ section: 'dialogues', tab: null });
+    },
+    [navigate],
+  );
+
+  const openGallery = useCallback(() => {
+    setRouteTarget('gallery');
+    window.location.hash = '#/gallery';
   }, []);
 
   const handleLoginSuccess = useCallback(
@@ -276,7 +287,7 @@ export function App() {
         if (err instanceof ApiHttpError && err.mustChangePassword) {
           setMustChangePassword(true);
         } else {
-          showBanner(err instanceof Error ? err.message : '加载工作台失败', 'error');
+          showBanner(err instanceof Error ? err.message : '加载工作室失败', 'error');
         }
       }
     },
@@ -309,7 +320,7 @@ export function App() {
       setAuthUser(me.user);
       setImpersonatingAdmin(me.impersonating);
       await refreshState();
-      showBanner('登录口令已更新（其他设备会话已自动注销）', 'success');
+      showBanner('密码更新好了', 'success');
     } catch (err) {
       showBanner(err instanceof Error ? err.message : '刷新状态失败', 'error');
     }
@@ -321,9 +332,9 @@ export function App() {
       setAuthUser(me.user);
       setImpersonatingAdmin(me.impersonating);
       await refreshState();
-      showBanner(`已退出代班视角，恢复管理员 [${me.user.displayName}]`, 'success');
+      showBanner(`已经回到你自己的身份（${me.user.displayName}）`, 'success');
     } catch (err) {
-      showBanner(err instanceof Error ? err.message : '退出视角失败', 'error');
+      showBanner(err instanceof Error ? err.message : '切回身份失败', 'error');
     }
   }, [refreshState, showBanner]);
 
@@ -337,23 +348,24 @@ export function App() {
           await refreshState();
           showBanner(
             me.impersonating
-              ? `已切换管理员代班视角为 ${me.user.displayName}`
-              : `已恢复管理员身份 ${me.user.displayName}`,
+              ? `现在切换成「${me.user.displayName}」的视角`
+              : `已回到「${me.user.displayName}」的视角`,
             'success',
           );
         } catch (err) {
-          showBanner(err instanceof Error ? err.message : '管理员切换视角失败', 'error');
+          showBanner(err instanceof Error ? err.message : '切换身份失败', 'error');
         }
         return;
       }
 
       apiClient.setActiveActorUserId(userId);
       try {
-        applyState(await apiClient.fetchDashboardState());
-        const user = apiClient.getActiveActorUserId();
-        showBanner(`已切换当前登录成员视角为 ${user}`, 'success');
+        const nextState = await apiClient.fetchDashboardState();
+        applyState(nextState);
+        const displayName = nextState.rbacContext?.currentUser.displayName ?? userId;
+        showBanner(`已切换为「${displayName}」来看看`, 'success');
       } catch (err) {
-        showBanner(err instanceof Error ? err.message : '切换成员失败', 'error');
+        showBanner(err instanceof Error ? err.message : '切换身份失败', 'error');
       }
     },
     [authMode, applyState, refreshState, showBanner],
@@ -361,7 +373,7 @@ export function App() {
 
   const submitDecision = useCallback(
     (notif: NotificationDto, verdict: string, label: string, reason: string) => {
-      const cleanReason = reason.trim() || `人工确认：[${label}]`;
+      const cleanReason = reason.trim() || `已确认：${label}`;
       const isAbortedRetry =
         notif.category === 'STAGE_CONTRACT_FAILED' ||
         notif.category === 'TOKEN_BUDGET_EXCEEDED' ||
@@ -375,14 +387,14 @@ export function App() {
               comment: cleanReason,
               extraTokenBudget: notif.category === 'TOKEN_BUDGET_EXCEEDED' ? 30000 : undefined,
             }),
-          `已触发熔断重试恢复：${label}`,
+          `已让小队重新跑这一步：${label}`,
         );
         return;
       }
       void act(
         () =>
           apiClient.submitGateDecision(notif.relatedSnapshotId, verdict, cleanReason, notif.runId),
-        `已完成步骤裁决：${label}${reason.trim() ? '（原因已记入审计账本）' : ''}`,
+        `拍板成功：${label}`,
       );
     },
     [act],
@@ -390,7 +402,7 @@ export function App() {
 
   const postComment = useCallback(
     (stageId: string, content: string) => {
-      void act(() => apiClient.postTeamComment(stageId, content), '评论已发布！全团队成员均可见');
+      void act(() => apiClient.postTeamComment(stageId, content), '留言发出去啦，小队都能看到');
     },
     [act],
   );
@@ -398,14 +410,12 @@ export function App() {
   if (authMode === 'loading') {
     return (
       <div className="auth-screen">
-        <div className="auth-card">
-          <div className="auth-brand">
-            <span className="brand-badge">A</span>
-            <div>
-              <h1 className="auth-title">Agentic SDLC OS</h1>
-              <p className="auth-subtitle">正在校验会话与加载工作台…</p>
-            </div>
+        <div className="auth-card" style={{ textAlign: 'center', padding: 32 }}>
+          <div className="cz-empty-squad" style={{ marginBottom: 12 }}>
+            <Buddy roleOrStage="PM_AGENT" mood="thinking" size={64} />
           </div>
+          <h1 className="auth-title">暖光工作室</h1>
+          <p className="auth-subtitle">陈工和小队正在收拾桌面，马上就好…</p>
         </div>
       </div>
     );
@@ -424,225 +434,266 @@ export function App() {
   const hasActiveRun = Boolean(state?.hasActiveRun && state.run);
   const perspective = derivePerspective(state?.rbacContext);
 
-  // 组件库总览页使用独立全宽外壳（不受旧版 .app-shell 栅格与 1024px 折叠影响）
-  if (route === 'gallery') {
+  if (routeTarget === 'gallery') {
     return (
       <>
-        <ComponentGalleryView onExit={() => switchRoute('workspace')} />
+        <ComponentGalleryView onExit={() => navigate({ section: 'home', tab: null })} />
         <DetailDrawer content={drawer} onClose={() => setDrawer(null)} />
       </>
     );
   }
 
-  return (
-    <div className="app-shell">
-      <Sidebar state={state} route={route} onRouteChange={switchRoute} />
+  const location = routeTarget;
 
-      <div className="app-main-area">
-        <Topbar
-          state={state}
-          theme={theme}
-          sseConnected={sseConnected}
-          authMode={authMode}
-          authUser={authUser}
-          impersonatingAdmin={impersonatingAdmin}
-          templates={templates}
-          perspective={perspective}
-          onActorChange={(userId) => void switchActor(userId)}
-          onRunChange={(runId) => void act(() => apiClient.selectRun(runId))}
-          onTemplateChange={(fileName) =>
-            void act(
-              () => apiClient.switchWorkflowTemplate(fileName),
-              `已切换流程模板 [${fileName}]`,
-            )
-          }
-          onOpenNewProposal={() => setModalOpen(true)}
-          onToggleTheme={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-          onOpenLogin={() => setLoginModalOpen(true)}
-          onOpenChangePassword={() => setPasswordModalOpen(true)}
-          onLogout={() => void handleLogout()}
-          onExitActAs={() => void handleExitActAs()}
-        />
-
-        {impersonatingAdmin && authUser ? (
-          <div className="impersonation-banner">
-            <span>
-              👑 <strong>管理员替身视角</strong>：当前正以 <code>{authUser.displayName}</code>（@
-              {authUser.username}）身份操作，所有裁决与评论将审计归属为{' '}
-              <code>via {impersonatingAdmin.displayName}</code>
-            </span>
-            <button
-              type="button"
-              className="btn btn-warning"
-              onClick={() => void handleExitActAs()}
-            >
-              退出代班视角
-            </button>
+  const renderPage = () => {
+    if (!hasActiveRun || !state) {
+      return (
+        <div className="cz-empty-hero">
+          <div className="cz-banner-cover cz-banner-cover--empty">
+            <img src="/assets/studio/welcome-banner.png" alt="暖光工作室晨光桌面" />
           </div>
-        ) : null}
-
-        {banner ? (
-          <div
-            className={`alert-banner visible ${banner.type === 'error' ? 'alert-error' : 'alert-success'}`}
-          >
-            <span id="globalAlertText">{banner.message}</span>
-            <button
-              type="button"
-              className="btn"
-              style={{ padding: '3px 8px', fontSize: 11 }}
-              onClick={() => setBanner(null)}
-            >
-              关闭
-            </button>
+          <div className="cz-empty-squad">
+            <Buddy roleOrStage="PM_AGENT" mood="waiting" size={74} delay={0} />
+            <Buddy roleOrStage="PD_AGENT" mood="idle" size={64} delay={0.35} />
+            <Buddy roleOrStage="ENGINEER_AGENT" mood="idle" size={64} delay={0.7} />
           </div>
-        ) : null}
+          <h2>还没有打开的项目</h2>
+          <p>点下面的按钮挑一个现成的示例，或者用大白话写下你想做的点子，小队马上开始配合干活。</p>
+          <button type="button" className="cz-btn-go" onClick={() => setModalOpen(true)}>
+            ＋ 开个新项目试试
+          </button>
+        </div>
+      );
+    }
 
-        <main className="workbench-container">
-          <RunSummaryBar
+    switch (location.section) {
+      case 'home':
+        return (
+          <WorkspaceView
             state={state}
-            onOpenProfile={() => openProjectProfileDrawer(state, setDrawer)}
+            apiClient={apiClient}
+            perspective={perspective}
+            submitDecision={submitDecision}
+            postComment={postComment}
+            openDrawer={setDrawer}
+            onApplyState={applyState}
+            onBanner={showBanner}
+            onOpenProcess={() => navigate({ section: 'projects', tab: 'process' })}
+            onOpenDialogues={(stageId) => openDialogues(stageId)}
+            onOpenDeliverables={() => navigate({ section: 'projects', tab: 'docs' })}
+            onOpenNewProposal={() => setModalOpen(true)}
           />
+        );
+      case 'dialogues':
+        return (
+          <AgentDialogueView
+            state={state}
+            perspective={perspective}
+            initialStageId={dialogueStageFocus}
+            onSubmitDecision={submitDecision}
+            onPostComment={postComment}
+            onOpenDrawer={setDrawer}
+            onSendRollback={(targetStageId, instruction) =>
+              void act(
+                () => apiClient.sendSupervisorRollback(targetStageId, instruction),
+                '总控 Agent 已按你的新要求重新派单，历史版本已留档',
+              )
+            }
+          />
+        );
+      case 'inbox':
+        return (
+          <GateCenterView
+            state={state}
+            perspective={perspective}
+            onSubmitDecision={submitDecision}
+            onPostComment={postComment}
+            onOpenDrawer={setDrawer}
+            onOpenDeliverables={() => navigate({ section: 'projects', tab: 'docs' })}
+            onOpenProcess={() => navigate({ section: 'projects', tab: 'process' })}
+            onOpenNewProposal={() => setModalOpen(true)}
+          />
+        );
+      case 'projects':
+        if (location.tab === 'docs') {
+          return (
+            <DeliverablesView
+              state={state}
+              perspective={perspective}
+              submitDecision={submitDecision}
+              postComment={postComment}
+              openDrawer={setDrawer}
+            />
+          );
+        }
+        if (location.tab === 'code') {
+          return (
+            <SandboxExplorerView
+              state={state}
+              apiClient={apiClient}
+              onApplyState={applyState}
+              onBanner={showBanner}
+            />
+          );
+        }
+        if (location.tab === 'process') {
+          return (
+            <ProcessView
+              state={state}
+              perspective={perspective}
+              submitDecision={submitDecision}
+              postComment={postComment}
+              openDrawer={setDrawer}
+            />
+          );
+        }
+        if (location.tab === 'history') {
+          return (
+            <DagSupervisorView
+              state={state}
+              onSendRollback={(targetStageId, instruction) =>
+                void act(
+                  () => apiClient.sendSupervisorRollback(targetStageId, instruction),
+                  '陈工已经安排团队按新要求重做，老版本也帮你留好备份啦',
+                )
+              }
+            />
+          );
+        }
+        return (
+          <ProjectsHubView
+            state={state}
+            onOpenNewProposal={() => setModalOpen(true)}
+            onOpenDialogues={(runId) => {
+              void act(() => apiClient.selectRun(runId)).then(() => openDialogues());
+            }}
+            onEnterRun={(runId) => {
+              void act(() => apiClient.selectRun(runId));
+              navigate({ section: 'home', tab: null });
+            }}
+          />
+        );
+      case 'team':
+        if (location.tab === 'flows') {
+          return (
+            <WorkflowBuilderView
+              apiClient={apiClient}
+              onRunLaunched={(nextState) => {
+                applyState(nextState);
+                navigate({ section: 'home', tab: null });
+              }}
+              onBanner={showBanner}
+            />
+          );
+        }
+        if (location.tab === 'agents') {
+          return (
+            <AgentStudioView
+              apiClient={apiClient}
+              onRefreshState={refreshState}
+              onBanner={showBanner}
+            />
+          );
+        }
+        if (location.tab === 'notes') {
+          return (
+            <AuditRagView
+              state={state}
+              apiClient={apiClient}
+              expanded={auditExpanded}
+              onExpandedChange={setAuditExpanded}
+              onRefreshState={refreshState}
+              onBanner={showBanner}
+            />
+          );
+        }
+        return (
+          <AdminGovernanceView
+            state={state}
+            apiClient={apiClient}
+            authMode={authMode}
+            onActorChange={(userId) => void switchActor(userId)}
+            onRefreshState={refreshState}
+            onBanner={showBanner}
+          />
+        );
+    }
+  };
 
-          {hasActiveRun ? (
-            <>
-              <div
-                className={`view-section ${route === 'projects' ? 'active-view' : ''}`}
-                style={route === 'projects' ? undefined : { display: 'none' }}
-              >
-                {state ? (
-                  <ProjectsHubView
-                    state={state}
-                    onEnterRun={(runId) => {
-                      void act(() => apiClient.selectRun(runId));
-                      switchRoute('workspace');
-                    }}
-                  />
-                ) : null}
-              </div>
+  return (
+    <>
+      <AppShell
+        state={state}
+        location={location}
+        theme={theme}
+        sseConnected={sseConnected}
+        authMode={authMode}
+        authUser={authUser}
+        impersonatingAdmin={impersonatingAdmin}
+        templates={templates}
+        perspective={perspective}
+        onNavigate={navigate}
+        onActorChange={(userId) => void switchActor(userId)}
+        onRunChange={(runId) => void act(() => apiClient.selectRun(runId))}
+        onTemplateChange={(fileName) =>
+          void act(() => apiClient.switchWorkflowTemplate(fileName), '已切到新的协作流程模板')
+        }
+        onOpenNewProposal={() => setModalOpen(true)}
+        onOpenProfile={() => openProjectProfileDrawer(state, setDrawer)}
+        onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+        onOpenLogin={() => setLoginModalOpen(true)}
+        onOpenChangePassword={() => setPasswordModalOpen(true)}
+        onLogout={() => void handleLogout()}
+        onExitActAs={() => void handleExitActAs()}
+        onOpenGallery={openGallery}
+      >
+        {renderPage()}
+      </AppShell>
 
-              <div
-                className={`view-section active-view`}
-                style={route === 'workspace' ? undefined : { display: 'none' }}
-              >
-                {state ? (
-                  <WorkspaceView
-                    state={state}
-                    apiClient={apiClient}
-                    perspective={perspective}
-                    submitDecision={submitDecision}
-                    postComment={postComment}
-                    openDrawer={setDrawer}
-                  />
-                ) : null}
-              </div>
-
-              <div
-                className={`view-section ${route === 'gate-center' ? 'active-view' : ''}`}
-                style={route === 'gate-center' ? undefined : { display: 'none' }}
-              >
-                {state ? (
-                  <GateCenterView
-                    state={state}
-                    perspective={perspective}
-                    onSubmitDecision={submitDecision}
-                    onPostComment={postComment}
-                    onOpenDrawer={setDrawer}
-                  />
-                ) : null}
-              </div>
-
-              <div
-                className={`view-section ${route === 'dag-supervisor' ? 'active-view' : ''}`}
-                style={route === 'dag-supervisor' ? undefined : { display: 'none' }}
-              >
-                {state ? (
-                  <DagSupervisorView
-                    state={state}
-                    onSendRollback={(targetStageId, instruction) =>
-                      void act(
-                        () => apiClient.sendSupervisorRollback(targetStageId, instruction),
-                        `总管 Agent 已执行版本回退，新分支 [${state.run?.activeBranchId ?? ''}] 已生效`,
-                      )
-                    }
-                  />
-                ) : null}
-              </div>
-
-              <div
-                className={`view-section ${route === 'sandbox-explorer' ? 'active-view' : ''}`}
-                style={route === 'sandbox-explorer' ? undefined : { display: 'none' }}
-              >
-                {state ? (
-                  <SandboxExplorerView
-                    state={state}
-                    apiClient={apiClient}
-                    onApplyState={applyState}
-                    onBanner={showBanner}
-                  />
-                ) : null}
-              </div>
-
-              <div
-                className={`view-section ${route === 'audit-rag' ? 'active-view' : ''}`}
-                style={route === 'audit-rag' ? undefined : { display: 'none' }}
-              >
-                {state ? (
-                  <AuditRagView
-                    state={state}
-                    apiClient={apiClient}
-                    expanded={auditExpanded}
-                    onExpandedChange={setAuditExpanded}
-                    onRefreshState={refreshState}
-                    onBanner={showBanner}
-                  />
-                ) : null}
-              </div>
-
-              <div
-                className={`view-section ${route === 'admin-governance' ? 'active-view' : ''}`}
-                style={route === 'admin-governance' ? undefined : { display: 'none' }}
-              >
-                {state ? (
-                  <AdminGovernanceView
-                    state={state}
-                    apiClient={apiClient}
-                    authMode={authMode}
-                    onActorChange={(userId) => void switchActor(userId)}
-                    onRefreshState={refreshState}
-                    onBanner={showBanner}
-                  />
-                ) : null}
-              </div>
-            </>
-          ) : (
-            <section className="panel">
-              <div className="diagnosis-item">
-                尚未加载到活跃项目，请点击右上角【+ 发起新项目】创建。
-              </div>
-            </section>
-          )}
-        </main>
-      </div>
+      <Toast toast={toast} onClose={() => setToast(null)} />
 
       <NewProposalModal
         open={modalOpen}
+        teams={state?.availableTeams}
+        blueprints={state?.workflowBlueprints}
+        defaultTeamId={state?.rbacContext?.currentUser.teamId}
+        canChooseTeam={Boolean(
+          state?.rbacContext?.currentUser.isProjectAdmin || authMode === 'demo_mode',
+        )}
         onClose={() => setModalOpen(false)}
         onSubmitCustom={(input) => {
           void act(
             () => apiClient.createCustomProposal(input),
-            `新研发项目《${input.title}》已创建并拆解为多 Agent 协同步骤！`,
+            `新项目《${input.title}》已经交给陈工和小队啦！`,
           ).then(() => {
             setModalOpen(false);
-            switchRoute('workspace');
+            navigate({ section: 'home', tab: null });
           });
         }}
-        onLaunchPreset={(preset, label) => {
-          void act(() => apiClient.launchPresetProposal(preset), `已切换至项目场景：${label}`).then(
-            () => {
-              setModalOpen(false);
-              switchRoute('workspace');
-            },
-          );
+        onSubmitBlueprint={(blueprintId, input) => {
+          void act(
+            () =>
+              apiClient.startWorkflowBlueprint(blueprintId, {
+                title: input.title,
+                summary: input.summary,
+                requirements: input.requirements,
+                teamId: input.teamId,
+                teamName: input.teamName,
+              }),
+            `通用项目《${input.title}》已交给协作 Agent 小队！`,
+          ).then(() => {
+            setModalOpen(false);
+            navigate({ section: 'dialogues', tab: null });
+          });
+        }}
+        onLaunchPreset={(preset, label, team) => {
+          void act(
+            () => apiClient.launchPresetProposal(preset, team),
+            `已打开示例项目：${label}`,
+          ).then(() => {
+            setModalOpen(false);
+            navigate({ section: 'home', tab: null });
+          });
         }}
       />
 
@@ -657,11 +708,11 @@ export function App() {
       />
 
       <DetailDrawer content={drawer} onClose={() => setDrawer(null)} />
-    </div>
+    </>
   );
 }
 
-/** 项目档案抽屉（项目目标 / 流程配置 / 沙箱 / 人为决策时间轴入口） */
+/** 项目档案抽屉（项目目标 / 流程配置 / 沙箱 / 拍板时间轴入口） */
 function openProjectProfileDrawer(
   state: DashboardStateDto | null,
   setDrawer: (content: DrawerContent | null) => void,
@@ -679,40 +730,34 @@ function openProjectProfileDrawer(
     .map(metaMap);
   const perspective = user
     ? user.isProjectAdmin
-      ? `👑 当前登录：${user.displayName}（项目最高管理员）— 拥有所有步骤的跨岗位拍板权与流程规则设置权。`
-      : `👤 当前登录：${user.displayName}（${user.jobTitle}）— 可查看所有步骤并发表团队评论；你负责确认的步骤为【${mySteps.join('、') || '无'}】。`
+      ? `当前身份：${user.displayName}（项目负责人）— 所有步骤都可以拍板和调整规则。`
+      : `当前身份：${user.displayName}（${user.jobTitle}）— 可以看全部进度并留言，负责拍板：${mySteps.join('、') || '暂无'}。`
     : '';
   const sandboxFiles = sandbox?.generatedFiles ?? [];
   const decisions = state.humanDecisions ?? [];
 
   const kvRows: ReadonlyArray<[string, string]> = [
-    ['项目目标', run.summary],
-    ['立项发起人', run.initiatorActor],
-    ['运行实例', `${run.title} (${run.runId})`],
+    ['想做什么', run.summary],
+    ['发起人', run.initiatorActor],
+    ['项目名称', run.title],
     [
-      '版本分支',
-      `${run.activeBranchId}${run.branches.length > 1 ? `（共 ${run.branches.length} 个分支，历史完整保留）` : ''}`,
+      '改版次数',
+      run.branches.length > 1 ? `调整过 ${run.branches.length - 1} 次（老版本都留着）` : '初版',
     ],
     ...(dsl
       ? ([
-          ['流程模板', `${dsl.workflowName} (${dsl.activeTemplateFile}) · ${dsl.stageCount} 步`],
-          ['协商轮次上限', `${dsl.maxNegotiationTurns} 轮`],
-          ['人工确认风险线', `${dsl.highRiskScoreThreshold} / 100`],
+          ['用的流程', `${dsl.workflowName} · 共 ${dsl.stageCount} 步`],
+          ['最多商量几轮', `${dsl.maxNegotiationTurns} 轮`],
         ] as ReadonlyArray<[string, string]>)
       : []),
-    [
-      '代码沙箱',
-      sandbox
-        ? `${sandbox.activeWorktreeBranch} · 已生成 ${sandboxFiles.length} 个文件`
-        : '尚未进入编码阶段',
-    ],
-    ['团队评论', `${(state.teamComments ?? []).length} 条`],
+    ['写好的代码文件', sandbox ? `共 ${sandboxFiles.length} 个文件` : '还没到写代码这一步'],
+    ['团队留言', `${(state.teamComments ?? []).length} 条`],
   ];
 
   const openTimeline = (set: (c: DrawerContent | null) => void) => {
     set({
-      title: '审批与人为干预时间轴',
-      subtitle: `签核 · 拍板 · 回退全留痕 · 共 ${decisions.length} 条`,
+      title: '你的每一次拍板记录',
+      subtitle: `一共 ${decisions.length} 条记录`,
       body: <DecisionTimeline decisions={decisions} />,
     });
   };
@@ -737,31 +782,19 @@ function openProjectProfileDrawer(
             ))}
           </tbody>
         </table>
-        {sandboxFiles.length > 0 ? (
-          <>
-            <h4 className="inspector-subtitle" style={{ marginTop: 14 }}>
-              沙箱已生成文件
-            </h4>
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              {sandboxFiles.map((f) => (
-                <code key={f.relativePath}>{f.relativePath}</code>
-              ))}
-            </div>
-          </>
-        ) : null}
       </>
     ),
     actions:
       decisions.length > 0 ? (
         <button
           type="button"
-          className="btn"
+          className="cz-btn-soft"
           onClick={() => {
             setDrawer(null);
             setTimeout(() => openTimeline(setDrawer), 60);
           }}
         >
-          🧑‍⚖️ 查看人为决策时间轴
+          查看全部拍板记录 →
         </button>
       ) : undefined,
   });

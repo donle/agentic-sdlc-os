@@ -1,8 +1,12 @@
 /**
  * @file ProjectsHubView.tsx
- * @description 项目总览大厅：Meridian UI Kit 卡片化展示全部运行实例进度、状态与分支。
+ * @description 「项目与成果 › 团队项目」视图：
+ * - 普通 Team 成员自动看到自己所属 Team 的全部项目；
+ * - 管理员可以看到全部 Team 的项目并按 Team 筛选；
+ * - 每张卡片展示 Team 归属、当前进度、以及直达「今天舞台」与「Agent 对话」两个快捷入口。
  */
 
+import { useMemo, useState } from 'react';
 import {
   Button,
   Card,
@@ -16,7 +20,7 @@ import {
 } from '../../kit/index.ts';
 import { AgentAvatar } from '../components/AgentAvatar.tsx';
 import { personaFor } from '../lib/agentPersona.ts';
-import { stageMeta } from '../lib/display.ts';
+import { chineseStageTitle, humanizeText } from '../lib/plainLanguage.ts';
 import type { DashboardStateDto } from '../types.ts';
 
 function statusMeta(status: string): {
@@ -25,122 +29,197 @@ function statusMeta(status: string): {
 } {
   switch (status) {
     case 'COMPLETED':
-      return { label: '✅ 已交付', tone: 'success' };
+      return { label: '已做完', tone: 'success' };
     case 'ABORTED':
-      return { label: '❌ 契约熔断·待重试', tone: 'danger' };
     case 'ABORTED_TOKEN_BUDGET':
-      return { label: '⚠️ 预算熔断·待扩容', tone: 'danger' };
+      return { label: '卡住了 · 需要处理', tone: 'danger' };
     case 'PAUSED_AT_HUMAN_GATE':
-      return { label: '⏳ 待人工确认', tone: 'warn' };
+      return { label: '等你确认', tone: 'warn' };
     default:
-      return { label: '🔄 推进中', tone: 'brand' };
+      return { label: '推进中', tone: 'brand' };
   }
 }
 
 export function ProjectsHubView({
   state,
   onEnterRun,
+  onOpenDialogues,
+  onOpenNewProposal,
 }: {
   state: DashboardStateDto;
   onEnterRun: (runId: string) => void;
+  onOpenDialogues?: (runId: string) => void;
+  onOpenNewProposal?: () => void;
 }) {
   const currentRunId = state.run?.runId;
-  const runs = state.allRunsList ?? [];
+  const currentUser = state.rbacContext?.currentUser;
+  const isAdmin = Boolean(currentUser?.isProjectAdmin);
+  const runs = useMemo(() => state.allRunsList ?? [], [state.allRunsList]);
+  const [teamFilter, setTeamFilter] = useState<string>('ALL');
+
+  const teamsInRuns = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const t of state.availableTeams ?? []) {
+      map.set(t.teamId, t.teamName);
+    }
+    for (const r of runs) {
+      if (r.teamId) {
+        map.set(r.teamId, r.teamName ?? r.teamId);
+      }
+    }
+    return Array.from(map.entries()).map(([teamId, teamName]) => ({ teamId, teamName }));
+  }, [runs, state.availableTeams]);
+
+  const filteredRuns = useMemo(() => {
+    if (!isAdmin || teamFilter === 'ALL') {
+      return runs;
+    }
+    return runs.filter((r) => (r.teamId ?? 'team-core-platform') === teamFilter);
+  }, [isAdmin, runs, teamFilter]);
+
+  const title = isAdmin ? '全部 Team 的项目' : `${currentUser?.teamName ?? '我的 Team'}的项目`;
 
   return (
     <Panel
-      title="企业研发项目总览大厅"
-      subtitle={`共 ${runs.length} 个托管运行实例，点击任意卡片进入多智能体协同工作区`}
+      title={title}
+      subtitle={`共 ${filteredRuns.length} 个项目 · 点卡片进入今天舞台，或直接查看总控与各 Agent 的对话历史`}
+      actions={
+        onOpenNewProposal ? (
+          <Button size="sm" variant="primary" onClick={onOpenNewProposal}>
+            ＋ 开个新项目
+          </Button>
+        ) : undefined
+      }
     >
-      {runs.length === 0 ? (
-        <EmptyState
-          icon="folder"
-          title="暂无运行中的研发项目"
-          description="点击顶部【+ 发起新项目】按钮发起企业研发提案。"
-        />
-      ) : (
-        <div className="project-portfolio-grid">
-          {runs.map((item) => {
-            const isCurrent = item.runId === currentRunId;
-            const completed = item.completedStagesCount ?? 1;
-            const total = item.totalStagesCount ?? 6;
-            const percent = Math.min(100, Math.round((completed / total) * 100));
-            const stageInfo = item.currentStageId ? stageMeta(item.currentStageId) : null;
-            const stagePersona = personaFor(item.currentStageId ?? 'STAGE_5_DA');
-            const badge = statusMeta(item.status);
+      <Stack gap="normal">
+        {isAdmin && teamsInRuns.length > 1 ? (
+          <div className="cz-team-filter-bar" role="tablist" aria-label="按 Team 筛选项目">
+            <button
+              type="button"
+              className={teamFilter === 'ALL' ? 'is-active' : ''}
+              onClick={() => setTeamFilter('ALL')}
+            >
+              全部 Team（{runs.length}）
+            </button>
+            {teamsInRuns.map((t) => {
+              const cnt = runs.filter(
+                (r) => (r.teamId ?? 'team-core-platform') === t.teamId,
+              ).length;
+              return (
+                <button
+                  key={t.teamId}
+                  type="button"
+                  className={teamFilter === t.teamId ? 'is-active' : ''}
+                  onClick={() => setTeamFilter(t.teamId)}
+                >
+                  {t.teamName}（{cnt}）
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
 
-            return (
-              <Card
-                key={item.runId}
-                className={isCurrent ? 'project-card-current' : undefined}
-                title={
-                  <Inline className="m-between" wrap>
-                    <Inline>
-                      <AgentAvatar
-                        roleOrStage={item.currentStageId ?? 'SUPERVISOR_AGENT'}
-                        size="sm"
-                        mood={
-                          item.status === 'PAUSED_AT_HUMAN_GATE'
-                            ? 'waiting'
-                            : item.status === 'COMPLETED'
-                              ? 'celebrating'
-                              : 'working'
-                        }
-                        showMoodBadge
-                      />
-                      <Text variant="h3" clamp="1">
-                        {item.title}
-                      </Text>
+        {filteredRuns.length === 0 ? (
+          <EmptyState
+            icon="folder"
+            title="当前 Team 还没有项目"
+            description="点右上角的「＋ 开个新项目」，挑个例子或者填个新点子就能开始。"
+          />
+        ) : (
+          <div className="project-portfolio-grid">
+            {filteredRuns.map((item) => {
+              const isCurrent = item.runId === currentRunId;
+              const completed = item.completedStagesCount ?? 1;
+              const total = item.totalStagesCount ?? 6;
+              const percent = Math.min(100, Math.round((completed / total) * 100));
+              const stageTitle = item.currentStageId
+                ? chineseStageTitle(item.currentStageId)
+                : '已全部完成';
+              const stagePersona = personaFor(item.currentStageId ?? 'STAGE_5_DA');
+              const badge = statusMeta(item.status);
+
+              return (
+                <Card
+                  key={item.runId}
+                  className={isCurrent ? 'project-card-current' : undefined}
+                  title={
+                    <Inline className="m-between" wrap>
+                      <Inline>
+                        <AgentAvatar
+                          roleOrStage={item.currentStageId ?? 'SUPERVISOR_AGENT'}
+                          size="sm"
+                          mood={
+                            item.status === 'PAUSED_AT_HUMAN_GATE'
+                              ? 'waiting'
+                              : item.status === 'COMPLETED'
+                                ? 'celebrating'
+                                : 'working'
+                          }
+                          showMoodBadge
+                        />
+                        <Text variant="h3" clamp="1">
+                          {item.title}
+                        </Text>
+                      </Inline>
+                      <StatusChip tone={badge.tone} dot>
+                        {badge.label}
+                      </StatusChip>
                     </Inline>
-                    <StatusChip tone={badge.tone} dot>
-                      {badge.label}
-                    </StatusChip>
-                  </Inline>
-                }
-                subtitle={`当前值守：${stagePersona.personName} (${stagePersona.codename}) · 编号 ${item.runId} · 发起人 ${item.initiatorActor}`}
-                footer={
-                  <Inline className="m-between" wrap>
-                    <Inline>
-                      <StatusChip tone="brand">分支: {item.activeBranchId}</StatusChip>
-                      <StatusChip tone="cyan">💬 {item.commentsCount ?? 0} 条评论</StatusChip>
+                  }
+                  subtitle={`${item.teamName ?? '核心产品与协同研发 Team'} · 正由 ${stagePersona.personName} 负责`}
+                  footer={
+                    <Inline className="m-between" wrap>
+                      <Inline>
+                        <StatusChip tone="neutral">{item.commentsCount ?? 0} 条讨论</StatusChip>
+                      </Inline>
+                      <Inline>
+                        {onOpenDialogues ? (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => onOpenDialogues(item.runId)}
+                          >
+                            💬 Agent 对话
+                          </Button>
+                        ) : null}
+                        <Button
+                          size="sm"
+                          variant={isCurrent ? 'success' : 'primary'}
+                          onClick={() => onEnterRun(item.runId)}
+                        >
+                          {isCurrent ? '当前查看 · 进舞台 →' : '进入项目 →'}
+                        </Button>
+                      </Inline>
                     </Inline>
-                    <Button
-                      size="sm"
-                      variant={isCurrent ? 'success' : 'primary'}
-                      onClick={() => onEnterRun(item.runId)}
-                    >
-                      {isCurrent ? '正在查看 · 进入工作区 →' : '进入项目分步协同工作区 →'}
-                    </Button>
-                  </Inline>
-                }
-              >
-                <Stack gap="tight">
-                  <Text variant="sm" tone="secondary" clamp="2">
-                    {item.summary}
-                  </Text>
+                  }
+                >
                   <Stack gap="tight">
-                    <Inline className="m-between">
-                      <Text variant="xs" tone="secondary">
-                        当前推进步骤：
-                        <strong>{stageInfo ? stageInfo.name : '已完成全部步骤'}</strong>
-                      </Text>
-                      <Text variant="xs" mono>
-                        {completed}/{total} 步 ({percent}%)
-                      </Text>
-                    </Inline>
-                    <Meter
-                      value={percent}
-                      max={100}
-                      tone={item.status === 'COMPLETED' ? 'success' : 'brand'}
-                      label={`进度 ${percent}%`}
-                    />
+                    <Text variant="sm" tone="secondary" clamp="2">
+                      {humanizeText(item.summary)}
+                    </Text>
+                    <Stack gap="tight">
+                      <Inline className="m-between">
+                        <Text variant="xs" tone="secondary">
+                          当前做到：<strong>{stageTitle}</strong>
+                        </Text>
+                        <Text variant="xs" mono>
+                          {completed}/{total} 步 ({percent}%)
+                        </Text>
+                      </Inline>
+                      <Meter
+                        value={percent}
+                        max={100}
+                        tone={item.status === 'COMPLETED' ? 'success' : 'brand'}
+                        label={`进度 ${percent}%`}
+                      />
+                    </Stack>
                   </Stack>
-                </Stack>
-              </Card>
-            );
-          })}
-        </div>
-      )}
+                </Card>
+              );
+            })}
+          </div>
+        )}
+      </Stack>
     </Panel>
   );
 }

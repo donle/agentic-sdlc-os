@@ -1,0 +1,385 @@
+/**
+ * @file atelier.css
+ * @description 暖光工作室通用控件的纸面外观。不描绘浏览器自带的输入框和下拉框。
+ */
+
+.atelier-paper,
+.atelier-choices,
+.atelier-tick,
+.atelier-lamp,
+.atelier-slider,
+.atelier-count,
+.atelier-ink {
+  --atelier-ink: #3c291c;
+  --atelier-soft: #7a624e;
+  --atelier-paper: #fff8ee;
+  --atelier-line: rgba(141, 91, 50, 0.35);
+  --atelier-wood: #c4894e;
+  --atelier-wood-dark: #8d5b32;
+  --atelier-rose: #d4526a;
+  --atelier-sage: #2f8a62;
+  color: var(--atelier-ink);
+  font: inherit;
+}
+
+[data-theme='dark'] .atelier-paper,
+[data-theme='dark'] .atelier-choices,
+[data-theme='dark'] .atelier-tick,
+[data-theme='dark'] .atelier-lamp,
+[data-theme='dark'] .atelier-slider,
+[data-theme='dark'] .atelier-count,
+[data-theme='dark'] .atelier-ink {
+  --atelier-ink: #f6efe6;
+  --atelier-soft: #d9c8b4;
+  --atelier-paper: #3a3128;
+  --atelier-line: rgba(232, 196, 150, 0.28);
+}
+
+.atelier-paper {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+}
+
+.atelier-paper.is-disabled {
+  opacity: 0.55;
+}
+
+.atelier-kicker {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: var(--atelier-wood-dark);
+}
+
+.atelier-face-wrap,
+.atelier-secret {
+  position: relative;
+  border-radius: 12px;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.45), transparent 30%), var(--atelier-paper);
+  border: 1px solid var(--atelier-line);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.65),
+    0 1px 0 rgba(120, 72, 28, 0.08);
+  padding: 8px 12px;
+}
+
+.atelier-paper.is-invalid .atelier-face-wrap {
+  border-color: var(--atelier-rose);
+  box-shadow: 0 0 0 3px rgba(212, 82, 106, 0.16);
+}
+
+.atelier-face-wrap:focus-within,
+.atelier-secret:focus {
+  outline: none;
+  border-color: var(--atelier-wood-dark);
+  box-shadow: 0 0 0 3px rgba(217, 119, 6, 0.22);
+}
+
+.atelier-face {
+  position: relative;
+  z-index: 1;
+  min-height: 1.4em;
+  outline: none;
+  white-space: nowrap;
+  overflow: hidden;
+  line-height: 1.45;
+  color: var(--atelier-ink);
+}
+
+.atelier-face.is-multi {
+  white-space: pre-wrap;
+  overflow: auto;
+}
+
+.atelier-face.is-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+}
+
+.atelier-placeholder {
+  position: absolute;
+  z-index: 0;
+  left: 12px;
+  right: 12px;
+  top: 8px;
+  color: var(--atelier-soft);
+  pointer-events: none;
+  line-height: 1.45;
+}
+
+.atelier-placeholder.is-top {
+  white-space: pre-wrap;
+}
+
+.atelier-placeholder.is-static {
+  position: static;
+}
+
+.atelier-secret {
+  min-height: 1.4em;
+  letter-spacing: 0.12em;
+  cursor: text;
+}
+
+.atelier-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.atelier-choices.is-stack {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.atelier-choices button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 6px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--atelier-line);
+  background: var(--atelier-paper);
+  color: var(--atelier-ink);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 650;
+  text-align: left;
+  cursor: pointer;
+}
+
+.atelier-choices.is-stack button {
+  border-radius: 12px;
+}
+
+.atelier-choices button span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.atelier-choices button i {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 50%;
+  border: 1.5px solid var(--atelier-wood-dark);
+  background: transparent;
+}
+
+.atelier-choices button.is-on {
+  background: #f6e2c4;
+  border-color: var(--atelier-wood-dark);
+}
+
+.atelier-choices button.is-on i {
+  background: var(--atelier-wood-dark);
+  box-shadow: inset 0 0 0 2px #fff8ee;
+}
+
+.atelier-choices button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.atelier-tick,
+.atelier-lamp {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--atelier-ink);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.atelier-tick:disabled,
+.atelier-lamp:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.atelier-tick__box {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  border-radius: 4px;
+  border: 1.5px solid var(--atelier-wood-dark);
+  background: var(--atelier-paper);
+  display: grid;
+  place-items: center;
+}
+
+.atelier-tick__box i {
+  width: 8px;
+  height: 5px;
+  border-left: 2px solid var(--atelier-sage);
+  border-bottom: 2px solid var(--atelier-sage);
+  transform: rotate(-45deg) translateY(-1px);
+}
+
+.atelier-lamp__track {
+  width: 36px;
+  height: 20px;
+  flex: none;
+  border-radius: 999px;
+  background: #e7d3b8;
+  border: 1px solid var(--atelier-line);
+  position: relative;
+}
+
+.atelier-lamp__track i {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #fff8ee;
+  box-shadow: 0 1px 2px rgba(80, 42, 16, 0.25);
+  transition: transform 160ms ease;
+}
+
+.atelier-lamp.is-on .atelier-lamp__track {
+  background: #f0c15a;
+}
+
+.atelier-lamp.is-on .atelier-lamp__track i {
+  transform: translateX(16px);
+  background: #fff4d2;
+}
+
+.atelier-slider {
+  position: relative;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  touch-action: none;
+  cursor: pointer;
+}
+
+.atelier-slider::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 6px;
+  border-radius: 999px;
+  background: #ead7c0;
+  border: 1px solid var(--atelier-line);
+}
+
+.atelier-slider__fill {
+  position: absolute;
+  left: 0;
+  height: 6px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #e8b56a, #c4843a);
+}
+
+.atelier-slider__thumb {
+  position: absolute;
+  top: 50%;
+  width: 16px;
+  height: 16px;
+  margin-left: -8px;
+  transform: translateY(-50%);
+  border-radius: 50%;
+  border: 2px solid var(--atelier-wood-dark);
+  background: #fff8ee;
+  box-shadow: 0 1px 2px rgba(80, 42, 16, 0.25);
+  padding: 0;
+  cursor: grab;
+}
+
+.atelier-slider.is-disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.atelier-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+  border: 1px solid var(--atelier-line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--atelier-paper);
+}
+
+.atelier-count strong {
+  min-width: 36px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+}
+
+.atelier-count button {
+  width: 32px;
+  height: 30px;
+  border: 0;
+  background: #f6e7d2;
+  color: var(--atelier-ink);
+  font: inherit;
+  font-size: 16px;
+  cursor: pointer;
+}
+
+.atelier-count button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.atelier-ink {
+  border-radius: 999px;
+  padding: 7px 14px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 750;
+  cursor: pointer;
+  border: 1px solid transparent;
+}
+
+.atelier-ink:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.atelier-ink--wood {
+  background: linear-gradient(180deg, #f0c57a, #d3924a);
+  border-color: var(--atelier-wood-dark);
+  color: #3c291c;
+}
+
+.atelier-ink--sage {
+  background: #e5f6ee;
+  border-color: var(--atelier-sage);
+  color: #146246;
+}
+
+.atelier-ink--rose {
+  background: #ffe8ec;
+  border-color: var(--atelier-rose);
+  color: #9f1239;
+}
+
+.atelier-ink--quiet {
+  background: transparent;
+  border-color: var(--atelier-line);
+  color: var(--atelier-ink);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .atelier-lamp__track i {
+    transition: none;
+  }
+}

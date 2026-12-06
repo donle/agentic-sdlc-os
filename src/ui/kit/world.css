@@ -1,0 +1,1230 @@
+/**
+ * @file world.css
+ * @description 暖光工作室世界。木头、纸、台灯是实物，动作是人在干活，不是状态芯片。
+ * 类名以 life- 开头，和 m- / 旧工作台类并存。
+ */
+
+.life-room,
+.life-slip,
+.life-station {
+  --life-ink: #3c291c;
+  --life-ink-soft: #7a624e;
+  --life-paper: #fff8ee;
+  --life-paper-ink: #3c291c;
+  --life-wood: #e0b27a;
+  --life-wood-dark: #8d5b32;
+  --life-rose: #d4526a;
+  --life-sage: #2f8a62;
+  --life-floor: #f3e2cc;
+}
+
+[data-theme='dark'] .life-room {
+  --life-ink: #f6efe6;
+  --life-ink-soft: #d9c8b4;
+  --life-floor: #2c241e;
+}
+
+/* 房间：木地板、窗光、地毯 */
+.life-room {
+  position: relative;
+  min-height: 700px;
+  overflow: hidden;
+  background:
+    radial-gradient(circle at 18% 0%, rgba(255, 220, 140, 0.45), transparent 28%),
+    repeating-linear-gradient(
+      90deg,
+      rgba(140, 90, 40, 0.05) 0 14px,
+      rgba(255, 248, 238, 0.18) 14px 28px
+    ),
+    linear-gradient(180deg, #f7ead8 0%, var(--life-floor) 100%);
+}
+
+[data-theme='dark'] .life-room {
+  background:
+    radial-gradient(circle at 18% 0%, rgba(255, 196, 90, 0.16), transparent 30%),
+    repeating-linear-gradient(
+      90deg,
+      rgba(255, 220, 170, 0.04) 0 14px,
+      rgba(0, 0, 0, 0.12) 14px 28px
+    ),
+    linear-gradient(180deg, #3a2e26 0%, #241c17 100%);
+}
+
+.life-room.is-compact {
+  min-height: 0;
+  padding: 18px 16px 12px;
+  border-radius: 18px;
+  overflow: visible;
+}
+
+.life-window,
+.life-plant,
+.life-rug {
+  position: absolute;
+  pointer-events: none;
+}
+
+.life-window {
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 92px;
+  height: 58px;
+  border: 6px solid #f7f1e6;
+  border-radius: 4px 4px 2px 2px;
+  background: linear-gradient(180deg, #c9e7ff, #fff4d2);
+  box-shadow:
+    inset 0 0 0 2px #d9c4a4,
+    0 8px 16px rgba(120, 80, 30, 0.12);
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+
+.life-window span {
+  border-right: 3px solid rgba(255, 255, 255, 0.7);
+}
+
+.life-plant {
+  bottom: 18px;
+  width: 36px;
+  height: 48px;
+  background:
+    radial-gradient(circle at 50% 30%, #3f9a55 0 9px, transparent 10px),
+    radial-gradient(circle at 30% 46%, #2f7d44 0 8px, transparent 9px),
+    radial-gradient(circle at 68% 48%, #57b56a 0 8px, transparent 9px);
+}
+
+.life-plant::after {
+  content: '';
+  position: absolute;
+  left: 10px;
+  bottom: 0;
+  width: 16px;
+  height: 14px;
+  border-radius: 2px 2px 5px 5px;
+  background: #c47a45;
+}
+
+.life-plant--left {
+  left: 18px;
+}
+
+.life-plant--right {
+  right: 22px;
+  bottom: 28px;
+}
+
+.life-rug {
+  left: 50%;
+  top: 46%;
+  width: 220px;
+  height: 120px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(212, 132, 90, 0.28), rgba(212, 132, 90, 0.05) 70%);
+}
+
+.life-room.is-compact .life-window,
+.life-room.is-compact .life-plant,
+.life-room.is-compact .life-rug {
+  display: none;
+}
+
+.life-room.is-compact .life-inline-row {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 18px 22px;
+  align-items: flex-end;
+}
+
+/* 工位 */
+.life-station {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  margin: 0;
+  color: var(--life-ink);
+  font: inherit;
+  text-align: center;
+  cursor: default;
+}
+
+button.life-station {
+  cursor: pointer;
+}
+
+.life-station.is-anchor {
+  position: absolute;
+  z-index: 6;
+  width: 156px;
+  transform: translate(-50%, -62%);
+}
+
+.life-station.is-hub {
+  width: 176px;
+  z-index: 8;
+}
+
+.life-station.is-inline {
+  width: 156px;
+}
+
+.life-room.has-focus .life-station.is-anchor:not(.is-spotlight) {
+  opacity: 0.62;
+}
+
+.life-station.is-spotlight {
+  opacity: 1;
+  z-index: 9;
+}
+
+.life-diorama {
+  position: relative;
+  height: 132px;
+  border-radius: 18px 18px 12px 12px;
+  background: linear-gradient(180deg, rgba(255, 248, 238, 0.2), rgba(255, 236, 210, 0.55));
+}
+
+.life-station.is-spotlight .life-diorama {
+  background: radial-gradient(circle at 50% 70%, rgba(255, 214, 120, 0.45), transparent 68%);
+}
+
+.life-station.is-waiting .life-diorama {
+  background: radial-gradient(circle at 50% 30%, rgba(255, 186, 120, 0.5), transparent 62%);
+}
+
+.life-chair {
+  position: absolute;
+  left: 50%;
+  bottom: 34px;
+  width: 58px;
+  height: 22px;
+  transform: translateX(-50%);
+  background: #6b4630;
+  border-radius: 10px 10px 4px 4px;
+  box-shadow: 0 10px 0 -6px #4a2e1d;
+}
+
+.life-sitter {
+  position: absolute;
+  left: 50%;
+  bottom: 46px;
+  width: 68px;
+  height: 72px;
+  transform: translateX(-50%);
+  z-index: 1;
+  border-radius: 34px 34px 18px 18px;
+  overflow: hidden;
+  background: #f3d2b8;
+  box-shadow: 0 8px 0 rgba(80, 48, 20, 0.06);
+}
+
+.life-sitter img,
+.life-sitter em {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 18%;
+  display: grid;
+  place-items: center;
+  font-style: normal;
+  font-size: 28px;
+  line-height: 72px;
+}
+
+.life-hand {
+  position: absolute;
+  right: 2px;
+  top: 18px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #f6c7a4;
+  border: 2px solid #e7a97e;
+  opacity: 0;
+}
+
+.life-desktop {
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  bottom: 16px;
+  height: 40px;
+  z-index: 2;
+  border-radius: 7px 7px 9px 9px;
+  background: linear-gradient(180deg, #f0cb96, var(--life-wood) 55%, #c4894e);
+  box-shadow:
+    0 7px 0 var(--life-wood-dark),
+    0 12px 14px rgba(80, 42, 16, 0.18);
+}
+
+.life-desktop-grain {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: repeating-linear-gradient(90deg, transparent 0 7px, rgba(120, 70, 30, 0.08) 7px 8px);
+}
+
+.life-desk-lip {
+  position: absolute;
+  left: 22px;
+  right: 22px;
+  bottom: 10px;
+  height: 6px;
+  border-radius: 0 0 6px 6px;
+  background: #6e4324;
+  z-index: 2;
+}
+
+.life-lamp {
+  position: absolute;
+  left: 16px;
+  bottom: 52px;
+  width: 6px;
+  height: 34px;
+  background: #6b4630;
+  border-radius: 3px;
+  z-index: 3;
+}
+
+.life-lamp-shade {
+  position: absolute;
+  top: -8px;
+  left: -8px;
+  width: 22px;
+  height: 10px;
+  border-radius: 8px 8px 2px 2px;
+  background: linear-gradient(180deg, #ffe7a3, #f0c15a);
+}
+
+.life-lamp-glow {
+  position: absolute;
+  top: -20px;
+  left: -18px;
+  width: 42px;
+  height: 36px;
+  background: radial-gradient(circle, rgba(255, 214, 120, 0), transparent 70%);
+}
+
+.life-mug {
+  position: absolute;
+  right: 6px;
+  top: -10px;
+  width: 12px;
+  height: 10px;
+  border-radius: 0 0 4px 4px;
+  background: #f4f7fb;
+  border: 1.5px solid #d5dde8;
+  border-top: 0;
+}
+
+.life-mug::before {
+  content: '';
+  position: absolute;
+  right: -4px;
+  top: 2px;
+  width: 4px;
+  height: 5px;
+  border: 1.5px solid #d5dde8;
+  border-left: 0;
+  border-radius: 0 4px 4px 0;
+}
+
+.life-steam {
+  position: absolute;
+  left: 4px;
+  top: -8px;
+  width: 2px;
+  height: 6px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0);
+}
+
+.life-craft {
+  position: absolute;
+  left: 8px;
+  top: -16px;
+  width: 54px;
+  height: 32px;
+  z-index: 3;
+}
+
+.life-desk-paper {
+  position: absolute;
+  left: 10px;
+  top: -14px;
+  min-width: 36px;
+  height: 22px;
+  padding: 3px 6px 0;
+  border-radius: 2px 6px 2px 2px;
+  background: var(--life-paper);
+  color: var(--life-paper-ink);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  box-shadow: 1px 2px 0 rgba(120, 80, 30, 0.18);
+  z-index: 3;
+}
+
+.life-desk-paper.is-hot {
+  background: #ffe1e6;
+  color: #9f1239;
+}
+
+.life-desk-paper.is-lifting {
+  animation: life-lift 1.15s ease-in-out infinite;
+}
+
+.life-incoming {
+  position: absolute;
+  left: 18px;
+  top: -28px;
+  width: 22px;
+  height: 16px;
+  border-radius: 2px;
+  background: #fff8ee;
+  box-shadow: 1px 2px 0 rgba(120, 80, 30, 0.2);
+  animation: life-drop 0.9s ease-out both;
+  z-index: 4;
+}
+
+.life-spark {
+  position: absolute;
+  top: 8px;
+  right: 18px;
+  width: 14px;
+  height: 14px;
+  z-index: 4;
+}
+
+.life-spark::before,
+.life-spark::after {
+  content: '!';
+  position: absolute;
+  font-size: 13px;
+  font-weight: 900;
+  color: var(--life-rose);
+  animation: life-pop 0.6s ease-in-out infinite;
+}
+
+.life-spark::after {
+  left: 8px;
+  animation-delay: 0.2s;
+}
+
+.life-confetti {
+  position: absolute;
+  top: 6px;
+  left: 50%;
+  width: 40px;
+  height: 16px;
+  transform: translateX(-50%);
+}
+
+.life-confetti i {
+  position: absolute;
+  width: 5px;
+  height: 5px;
+  border-radius: 1px;
+  animation: life-pop 0.8s ease-in-out infinite;
+}
+
+.life-confetti i:nth-child(1) {
+  left: 0;
+  background: #f0c15a;
+}
+
+.life-confetti i:nth-child(2) {
+  left: 16px;
+  background: #e11d48;
+  animation-delay: 0.15s;
+}
+
+.life-confetti i:nth-child(3) {
+  left: 30px;
+  background: #059669;
+  animation-delay: 0.3s;
+}
+
+.life-nameplate {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.life-nameplate strong {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--life-ink);
+}
+
+.life-nameplate em {
+  font-style: normal;
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--life-ink-soft);
+}
+
+/* 交回条：只有两句 */
+.life-slip {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: min(100%, 46ch);
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: var(--life-paper);
+  color: var(--life-paper-ink);
+  box-shadow: 0 1px 0 rgba(120, 80, 30, 0.12);
+  border: 1px solid rgba(141, 91, 50, 0.28);
+}
+
+.life-slip--sage {
+  border-color: rgba(47, 138, 98, 0.45);
+}
+
+.life-slip--rose,
+.life-slip.has-conflict {
+  border-color: rgba(212, 82, 106, 0.55);
+  background: #fff5f6;
+}
+
+.life-slip-line {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.life-slip-line span {
+  flex: none;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #8d5b32;
+}
+
+.life-slip-line strong {
+  font-weight: 750;
+}
+
+.life-slip-line strong.is-pending {
+  font-weight: 650;
+  color: #9a7b62;
+}
+
+.life-slip-conflict {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin: 2px 0 0;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #9f1239;
+  line-height: 1.4;
+}
+
+.life-slip-conflict span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.life-slip-conflict i {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--life-rose);
+  box-shadow: 0 0 0 3px rgba(212, 82, 106, 0.2);
+}
+
+.life-talk {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.life-talk-people {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.life-talk-who {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px 2px 2px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--who, #8d5b32) 42%, transparent);
+  font-size: 12px;
+  font-weight: 750;
+  color: #3c291c;
+}
+
+.life-talk-who i {
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: #fff;
+  font-style: normal;
+  font-size: 13px;
+}
+
+.life-talk-glyph {
+  display: inline-block;
+  font-size: 18px;
+  line-height: 1;
+}
+
+.life-talk-glyph.is-pass {
+  animation: life-talk-pass 1.5s ease-in-out infinite;
+}
+
+.life-talk-glyph.is-talk,
+.life-talk-glyph.is-note {
+  animation: life-talk-bob 1.15s ease-in-out infinite;
+}
+
+.life-talk-glyph.is-spark {
+  animation: life-talk-spark 0.7s ease-in-out infinite;
+}
+
+.life-talk-glyph.is-wait {
+  animation: life-talk-wait 1.6s ease-in-out infinite;
+}
+
+.life-talk-glyph.is-cheer {
+  animation: life-talk-cheer 1.2s ease-in-out infinite;
+}
+
+.life-talk-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.life-talk-lines p {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  margin: 0;
+  max-width: 46ch;
+  padding: 6px 10px;
+  border-radius: 12px;
+  border: 1px solid transparent;
+  border-left-width: 3px;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: #3c291c;
+}
+
+.life-talk-lines p.is-back {
+  margin-left: 22px;
+}
+
+.life-talk-lines span {
+  flex: none;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  opacity: 0.72;
+}
+
+.life-talk-lines strong {
+  min-width: 0;
+  font-weight: 750;
+}
+
+.life-talk-lines .is-clash {
+  background: #fff1f2;
+  border-color: #e11d48;
+  color: #9f1239;
+}
+
+.life-talk.is-compact {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.life-talk-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.life-talk.is-compact .life-talk-who,
+.life-talk.is-compact .life-talk-glyph,
+.life-talk-brought {
+  flex: none;
+}
+
+.life-talk.is-compact .life-talk-who {
+  padding-top: 1px;
+  padding-bottom: 1px;
+}
+
+.life-talk.is-compact .life-talk-glyph {
+  font-size: 14px;
+}
+
+.life-talk-said {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 750;
+  color: #3c291c;
+}
+
+.life-talk-brought {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 750;
+  white-space: nowrap;
+}
+
+.life-talk-clash {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 700;
+  color: #9f1239;
+}
+
+@keyframes life-talk-pass {
+  0%,
+  100% {
+    transform: translateX(-5px);
+  }
+  50% {
+    transform: translateX(6px);
+  }
+}
+
+@keyframes life-talk-bob {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-3px);
+  }
+}
+
+@keyframes life-talk-spark {
+  0%,
+  100% {
+    transform: rotate(-8deg);
+  }
+  50% {
+    transform: rotate(8deg);
+  }
+}
+
+@keyframes life-talk-wait {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes life-talk-cheer {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  40% {
+    transform: scale(1.16);
+  }
+}
+
+/* —— 各岗位桌上的活，互不相同 —— */
+.life-craft--sketch svg,
+.life-craft--blueprint svg {
+  width: 100%;
+  height: 100%;
+}
+
+.life-craft--sketch .life-sheet {
+  fill: #fff8ee;
+  stroke: #c4a27a;
+}
+
+.life-craft--sketch .life-pen-stroke {
+  fill: none;
+  stroke: #e11d48;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-dasharray: 28;
+  stroke-dashoffset: 28;
+  animation: life-draw 1.6s ease-out infinite;
+}
+
+.life-craft--sketch .life-pen {
+  fill: none;
+  stroke: #3c291c;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  transform-origin: 44px 30px;
+  animation: life-pen 1.6s ease-in-out infinite;
+}
+
+.life-craft--blueprint rect {
+  fill: rgba(224, 242, 254, 0.9);
+  stroke: #0284c7;
+  stroke-width: 1.2;
+}
+
+.life-craft--blueprint .life-blueprint-link {
+  fill: none;
+  stroke: #0284c7;
+  stroke-width: 1.4;
+  stroke-dasharray: 48;
+  stroke-dashoffset: 48;
+  animation: life-draw 1.8s linear infinite;
+}
+
+.life-craft--code {
+  top: -18px;
+  height: 28px;
+  border-radius: 4px;
+  background: #2a211c;
+  padding: 4px 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.life-craft--code i {
+  display: block;
+  height: 3px;
+  border-radius: 2px;
+  background: #b7f7d0;
+  width: 20%;
+  animation: life-type 1.4s steps(4, end) infinite;
+}
+
+.life-craft--code i:nth-child(2) {
+  animation-delay: 0.2s;
+  background: #fde68a;
+}
+
+.life-craft--code i:nth-child(3) {
+  animation-delay: 0.4s;
+  background: #bae6fd;
+}
+
+.life-craft--code b {
+  position: absolute;
+  right: 6px;
+  bottom: 4px;
+  width: 4px;
+  height: 8px;
+  background: #fff8ee;
+  animation: life-caret 0.7s steps(1) infinite;
+}
+
+.life-craft--check {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  top: -8px;
+}
+
+.life-craft--check i {
+  display: block;
+  height: 6px;
+  border-radius: 2px;
+  background: #fff8ee;
+  box-shadow: inset 12px 0 0 #059669;
+  animation: life-tick 1.5s ease-out infinite;
+}
+
+.life-craft--check i:nth-child(2) {
+  animation-delay: 0.25s;
+}
+
+.life-craft--check i:nth-child(3) {
+  animation-delay: 0.5s;
+}
+
+.life-craft--check.is-failing i:nth-child(2) {
+  box-shadow: inset 12px 0 0 #e11d48;
+  animation: life-shake 0.35s linear infinite;
+}
+
+.life-craft--chart {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 26px;
+  top: -6px;
+}
+
+.life-craft--chart i {
+  display: block;
+  width: 7px;
+  border-radius: 2px 2px 0 0;
+  background: #7c3aed;
+  transform-origin: bottom;
+  animation: life-bar 1.3s ease-out infinite;
+}
+
+.life-craft--chart i:nth-child(1) {
+  height: 10px;
+}
+
+.life-craft--chart i:nth-child(2) {
+  height: 18px;
+  animation-delay: 0.1s;
+  background: #8b5cf6;
+}
+
+.life-craft--chart i:nth-child(3) {
+  height: 8px;
+  animation-delay: 0.2s;
+}
+
+.life-craft--chart i:nth-child(4) {
+  height: 22px;
+  animation-delay: 0.3s;
+  background: #c4b5fd;
+}
+
+.life-craft--ledger {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 40px;
+  padding: 4px;
+  border-radius: 2px 6px 2px 2px;
+  background: #fff8ee;
+  box-shadow: 1px 2px 0 rgba(120, 80, 30, 0.15);
+}
+
+.life-craft--ledger i {
+  display: block;
+  height: 2px;
+  border-radius: 2px;
+  background: #d97706;
+  width: 0;
+  animation: life-write 1.5s ease-out infinite;
+}
+
+.life-craft--ledger i:nth-child(2) {
+  animation-delay: 0.25s;
+}
+
+.life-craft--ledger i:nth-child(3) {
+  animation-delay: 0.5s;
+}
+
+.life-craft--ledger b {
+  position: absolute;
+  right: -6px;
+  bottom: -2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid #d97706;
+  opacity: 0;
+}
+
+.life-craft--ledger.is-stamped b {
+  animation: life-stamp 0.8s ease-out infinite;
+}
+
+/* 人的动作 */
+.life-pose--idle .life-sitter {
+  animation: life-breathe 3.4s ease-in-out infinite;
+}
+
+.life-pose--idle .life-steam {
+  background: rgba(255, 255, 255, 0.85);
+  animation: life-steam 2.2s ease-in infinite;
+}
+
+.life-pose--work .life-sitter,
+.life-pose--write .life-sitter {
+  animation: life-lean 0.9s ease-in-out infinite;
+}
+
+.life-pose--work .life-lamp-glow,
+.life-pose--write .life-lamp-glow,
+.life-pose--receive .life-lamp-glow {
+  background: radial-gradient(circle, rgba(255, 214, 120, 0.75), transparent 70%);
+  animation: life-glow 1.8s ease-in-out infinite;
+}
+
+.life-pose--receive .life-sitter {
+  animation: life-receive 0.9s ease-out both;
+}
+
+.life-pose--argue .life-diorama {
+  animation: life-shake 0.42s linear infinite;
+}
+
+.life-pose--handoff .life-sitter {
+  animation: life-reach 1.05s ease-in-out infinite;
+}
+
+.life-pose--wait .life-hand {
+  opacity: 1;
+  animation: life-wave 0.9s ease-in-out infinite;
+}
+
+.life-pose--cheer .life-sitter {
+  animation: life-bounce 0.7s ease-in-out infinite;
+}
+
+.life-room.is-replaying .life-sitter,
+.life-room.is-replaying .life-craft i,
+.life-room.is-replaying .life-pen-stroke,
+.life-room.is-replaying .life-blueprint-link {
+  animation-duration: 0.65s;
+}
+
+@keyframes life-breathe {
+  0%,
+  100% {
+    transform: translateX(-50%) translateY(0);
+  }
+  50% {
+    transform: translateX(-50%) translateY(-2px);
+  }
+}
+
+@keyframes life-lean {
+  0%,
+  100% {
+    transform: translateX(-50%) rotate(0deg);
+  }
+  50% {
+    transform: translateX(-50%) translateY(2px) rotate(2deg);
+  }
+}
+
+@keyframes life-receive {
+  0% {
+    transform: translateX(-50%) translateY(-6px) rotate(-8deg);
+  }
+  100% {
+    transform: translateX(-50%) rotate(0deg);
+  }
+}
+
+@keyframes life-reach {
+  0%,
+  100% {
+    transform: translateX(-50%);
+  }
+  50% {
+    transform: translateX(-42%) rotate(-4deg);
+  }
+}
+
+@keyframes life-wave {
+  0%,
+  100% {
+    transform: translateY(0) rotate(0deg);
+  }
+  50% {
+    transform: translateY(-6px) rotate(12deg);
+  }
+}
+
+@keyframes life-bounce {
+  0%,
+  100% {
+    transform: translateX(-50%) translateY(0);
+  }
+  40% {
+    transform: translateX(-50%) translateY(-7px);
+  }
+}
+
+@keyframes life-shake {
+  0%,
+  100% {
+    transform: rotate(0deg);
+  }
+  25% {
+    transform: rotate(-1.6deg);
+  }
+  75% {
+    transform: rotate(1.6deg);
+  }
+}
+
+@keyframes life-drop {
+  0% {
+    transform: translateY(-26px) rotate(-8deg);
+    opacity: 0;
+  }
+  100% {
+    transform: translateY(0) rotate(0deg);
+    opacity: 1;
+  }
+}
+
+@keyframes life-lift {
+  0%,
+  100% {
+    transform: translateY(0) rotate(-2deg);
+  }
+  50% {
+    transform: translateY(-16px) rotate(6deg);
+  }
+}
+
+@keyframes life-draw {
+  0% {
+    stroke-dashoffset: 48;
+  }
+  70%,
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes life-pen {
+  0%,
+  100% {
+    transform: rotate(0deg);
+  }
+  50% {
+    transform: rotate(-18deg);
+  }
+}
+
+@keyframes life-type {
+  0% {
+    width: 18%;
+  }
+  80%,
+  100% {
+    width: 86%;
+  }
+}
+
+@keyframes life-caret {
+  50% {
+    opacity: 0;
+  }
+}
+
+@keyframes life-tick {
+  0% {
+    box-shadow: inset 0 0 0 #059669;
+  }
+  40%,
+  100% {
+    box-shadow: inset 12px 0 0 #059669;
+  }
+}
+
+@keyframes life-bar {
+  0% {
+    transform: scaleY(0.25);
+  }
+  70%,
+  100% {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes life-write {
+  0% {
+    width: 0;
+  }
+  70%,
+  100% {
+    width: 100%;
+  }
+}
+
+@keyframes life-stamp {
+  0% {
+    opacity: 0;
+    transform: scale(1.4);
+  }
+  40%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes life-steam {
+  0% {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+  40% {
+    opacity: 0.8;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+}
+
+@keyframes life-glow {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes life-pop {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
+}
+
+.deliverable-preview.is-compact:not(.is-open) .deliverable-conclusion-text {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .life-room *,
+  .life-slip *,
+  .life-talk-glyph {
+    animation: none !important;
+  }
+}

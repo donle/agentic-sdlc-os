@@ -10,6 +10,7 @@
  */
 
 import { useMemo, useState } from 'react';
+import { AtelierShelf } from './AtelierShelf.tsx';
 import {
   Avatar,
   AvatarGroup,
@@ -37,11 +38,13 @@ import {
   Meter,
   MetricGrid,
   Modal,
+  DeskStation,
+  OfficeRoom,
   PageHeader,
   Panel,
   Prose,
   SegmentedControl,
-  Select,
+  ChoiceRow,
   Skeleton,
   Slider,
   Stack,
@@ -50,6 +53,7 @@ import {
   Tabs,
   Text,
   Textarea,
+  WorkSlip,
   Tooltip,
   type TabItem,
 } from '../../kit/index.ts';
@@ -204,6 +208,7 @@ export function ComponentGalleryView({ onExit }: { onExit?: () => void }) {
         </div>
       </div>
       <Stack gap="loose">
+        <AtelierShelf />
         <PageHeader
           title="Meridian UI · 组件库总览"
           description="面向 B 端研发管控台的组件体系。核心主张：排版有度量、密度是令牌、状态由语义色承载。顶部可实时切换主题与密度，评估组件在不同条件下的表现。"
@@ -216,6 +221,110 @@ export function ComponentGalleryView({ onExit }: { onExit?: () => void }) {
             「文字铺满组件」问题的解法。
           </Prose>
         </Callout>
+
+        <Section
+          id="world"
+          title="工作室世界"
+          note="人坐在自己的桌子前。动作跟着节拍走，文字只留「做了」和「交回」。"
+        >
+          <Stack gap="loose">
+            <OfficeRoom compact>
+              <div className="life-inline-row">
+                {(
+                  [
+                    {
+                      name: '陈工',
+                      role: '产品经理',
+                      craft: 'ledger',
+                      pose: 'write',
+                      src: '/assets/agents/pm-studio.jpg',
+                      accent: '#d97706',
+                      fallback: '📒',
+                    },
+                    {
+                      name: '林工',
+                      role: '设计师',
+                      craft: 'sketch',
+                      pose: 'work',
+                      src: '/assets/agents/pd-studio.jpg',
+                      accent: '#e11d48',
+                      fallback: '🎨',
+                    },
+                    {
+                      name: '赵工',
+                      role: '架构师',
+                      craft: 'blueprint',
+                      pose: 'work',
+                      src: '/assets/agents/tech-lead-studio.jpg',
+                      accent: '#0284c7',
+                      fallback: '🏛️',
+                    },
+                    {
+                      name: '刘工',
+                      role: '工程师',
+                      craft: 'code',
+                      pose: 'work',
+                      src: '/assets/agents/engineer-studio.jpg',
+                      accent: '#059669',
+                      fallback: '💻',
+                    },
+                    {
+                      name: '孙工',
+                      role: '测试师',
+                      craft: 'check',
+                      pose: 'argue',
+                      src: '/assets/agents/qa-studio.jpg',
+                      accent: '#ca8a04',
+                      fallback: '🛡️',
+                      paper: '验收',
+                      paperHot: true,
+                    },
+                    {
+                      name: '周工',
+                      role: '分析师',
+                      craft: 'chart',
+                      pose: 'handoff',
+                      src: '/assets/agents/da-studio.jpg',
+                      accent: '#7c3aed',
+                      fallback: '📊',
+                      paper: '复盘',
+                    },
+                  ] as const
+                ).map((mate) => (
+                  <DeskStation
+                    key={mate.name}
+                    layout="inline"
+                    name={mate.name}
+                    role={mate.role}
+                    avatarSrc={mate.src}
+                    fallback={mate.fallback}
+                    accent={mate.accent}
+                    craft={mate.craft}
+                    pose={mate.pose}
+                    paper={'paper' in mate ? mate.paper : undefined}
+                    paperHot={'paperHot' in mate ? mate.paperHot : false}
+                  />
+                ))}
+              </div>
+            </OfficeRoom>
+            <Row>
+              <Demo label="交回了" width="280px">
+                <WorkSlip did="画出了页面和交互" handed="界面设计方案" tone="sage" />
+              </Demo>
+              <Demo label="还在做" width="280px">
+                <WorkSlip did="写功能并自测" tone="warm" />
+              </Demo>
+              <Demo label="起了争执" width="320px">
+                <WorkSlip
+                  did="验出一处过不了"
+                  handed="质量验收结论"
+                  conflict="主路径过了，空状态没有退路"
+                  tone="rose"
+                />
+              </Demo>
+            </Row>
+          </Stack>
+        </Section>
 
         {/* ═══════════ 排版与度量 ═══════════ */}
         <Section
@@ -590,16 +699,17 @@ export function ComponentGalleryView({ onExit }: { onExit?: () => void }) {
                 </Stack>
               </Demo>
 
-              <Demo label="Select / Switch / Checkbox" width="280px">
+              <Demo label="纸片选择 / 台灯 / 勾选" width="320px">
                 <Stack gap="tight">
-                  <Select
+                  <ChoiceRow
                     value={selectValue}
                     onChange={setSelectValue}
                     ariaLabel="选择阶段"
+                    layout="stack"
                     options={[
-                      { value: 's1', label: '步骤 1 · PM 需求与埋点' },
-                      { value: 's2', label: '步骤 2 · PD 交互设计' },
-                      { value: 's3a', label: '步骤 3a · Tech Lead 架构' },
+                      { value: 's1', label: '步骤 1 · 需求' },
+                      { value: 's2', label: '步骤 2 · 界面' },
+                      { value: 's3a', label: '步骤 3a · 方案' },
                     ]}
                   />
                   <Inline>

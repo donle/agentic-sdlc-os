@@ -4,6 +4,7 @@
  */
 
 import { useEffect, type ReactNode } from 'react';
+import { useFadePresence } from './useFadePresence.ts';
 import { Icon, type IconName } from './Icon.tsx';
 import { Button } from './Controls.tsx';
 
@@ -179,14 +180,15 @@ export function Drawer({
     };
   }, [open, onClose]);
 
-  if (!open) {
+  const { present, visible } = useFadePresence(open);
+  if (!present) {
     return null;
   }
   return (
     <>
-      <div className="m-overlay" onClick={onClose} />
+      <div className={`m-overlay ${visible ? 'is-shown' : ''}`} onClick={onClose} />
       <aside
-        className={`m-drawer m-drawer--${size} m-drawer--open`}
+        className={`m-drawer m-drawer--${size} ${visible ? 'is-shown' : ''}`}
         role="dialog"
         aria-modal="true"
       >

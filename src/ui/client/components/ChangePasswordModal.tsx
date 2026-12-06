@@ -4,6 +4,7 @@
  */
 
 import { useState, type FormEvent } from 'react';
+import { InkButton, PaperSecret } from '../../kit/index.ts';
 import type { WorkbenchApiClient } from '../WorkbenchApiClient.ts';
 
 export function ChangePasswordModal({
@@ -98,57 +99,43 @@ export function ChangePasswordModal({
               : `正在为账号 [${username ?? ''}] 更新登录口令（成功后将自动吊销其他设备会话）。`}
           </div>
 
-          <label className="auth-field">
-            <span>当前口令</span>
-            <input
-              type="password"
-              className="input-control"
-              autoComplete="current-password"
-              value={oldPassword}
-              onChange={(ev) => setOldPassword(ev.target.value)}
-              disabled={submitting}
-            />
-          </label>
-
-          <label className="auth-field">
-            <span>新口令（≥ 8 位，需含字母与数字）</span>
-            <input
-              type="password"
-              className="input-control"
-              autoComplete="new-password"
-              value={newPassword}
-              onChange={(ev) => setNewPassword(ev.target.value)}
-              disabled={submitting}
-            />
-          </label>
-
-          <label className="auth-field">
-            <span>确认新口令</span>
-            <input
-              type="password"
-              className="input-control"
-              autoComplete="new-password"
-              value={confirmPassword}
-              onChange={(ev) => setConfirmPassword(ev.target.value)}
-              disabled={submitting}
-            />
-          </label>
+          <PaperSecret
+            label="当前口令"
+            value={oldPassword}
+            onChange={setOldPassword}
+            disabled={submitting}
+            ariaLabel="当前口令"
+          />
+          <PaperSecret
+            label="新口令（至少 8 位，需含字母与数字）"
+            value={newPassword}
+            onChange={setNewPassword}
+            disabled={submitting}
+            ariaLabel="新口令"
+          />
+          <PaperSecret
+            label="确认新口令"
+            value={confirmPassword}
+            onChange={setConfirmPassword}
+            disabled={submitting}
+            ariaLabel="确认新口令"
+          />
 
           {errorMessage ? <div className="auth-error-box">{errorMessage}</div> : null}
 
           <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end', marginTop: 6 }}>
             {forced ? (
-              <button type="button" className="btn" onClick={onLogout} disabled={submitting}>
+              <InkButton tone="quiet" onClick={onLogout} disabled={submitting}>
                 退出登录
-              </button>
+              </InkButton>
             ) : (
-              <button type="button" className="btn" onClick={onClose} disabled={submitting}>
+              <InkButton tone="quiet" onClick={onClose} disabled={submitting}>
                 取消
-              </button>
+              </InkButton>
             )}
-            <button type="submit" className="btn btn-primary" disabled={submitting}>
+            <InkButton type="submit" disabled={submitting}>
               {submitting ? '正在保存…' : '确认修改口令'}
-            </button>
+            </InkButton>
           </div>
         </form>
       </div>

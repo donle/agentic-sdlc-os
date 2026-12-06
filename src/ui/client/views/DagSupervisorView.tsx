@@ -1,17 +1,17 @@
 /**
  * @file DagSupervisorView.tsx
- * @description 总管对话调度与版本演进历史（Meridian UI Kit）：自然语言回退 + 分支演化 + 人为决策时间轴。
+ * @description 「项目 › 改过几版」第 2 级视图：用大白话告诉陈工退回哪一步重做，以及每次改版的完整备份记录。
  */
 
 import { useState } from 'react';
 import {
   Button,
   Card,
+  ChoiceRow,
   Inline,
   Input,
   Panel,
   SectionLabel,
-  Select,
   Stack,
   StatusChip,
 } from '../../kit/index.ts';
@@ -21,12 +21,12 @@ import { DecisionTimeline } from '../components/DecisionTimeline.tsx';
 import type { DashboardStateDto } from '../types.ts';
 
 const STAGE_ROLLBACK_OPTIONS = [
-  { value: '', label: '自动从自然语言识别目标步骤与 Agent' },
-  { value: 'STAGE_1_PM', label: '回到步骤 1: PM Agent (产品需求与埋点)' },
-  { value: 'STAGE_2_PD', label: '回到步骤 2: PD Agent (UI 交互设计)' },
-  { value: 'STAGE_3A_TECH_SPEC', label: '回到步骤 3a: Tech Lead Agent (架构与表设计)' },
-  { value: 'STAGE_3B_ENGINEER', label: '回到步骤 3b: Engineer Agent (代码实现)' },
-  { value: 'STAGE_4_QA', label: '回到步骤 4: QA Agent (自动化测试)' },
+  { value: '', label: '让陈工自己判断要退回给哪位同事' },
+  { value: 'STAGE_1_PM', label: '退回第 1 步：产品经理陈工（重写需求）' },
+  { value: 'STAGE_2_PD', label: '退回第 2 步：设计师林工（重画界面）' },
+  { value: 'STAGE_3A_TECH_SPEC', label: '退回第 3 步：架构师赵工（重定技术方案）' },
+  { value: 'STAGE_3B_ENGINEER', label: '退回第 4 步：工程师刘工（重写代码）' },
+  { value: 'STAGE_4_QA', label: '退回第 5 步：测试师孙工（重新验收）' },
 ] as const;
 
 export function DagSupervisorView({
@@ -37,60 +37,70 @@ export function DagSupervisorView({
   onSendRollback: (targetStageId: string, instruction: string) => void;
 }) {
   const [stageId, setStageId] = useState('');
-  const [instruction, setInstruction] = useState(
-    '回退到 PD Agent，把交互布局改为右侧双栏折叠抽屉并重新执行下游阶段',
-  );
+  const [instruction, setInstruction] = useState('按当前评审反馈补充调整并重新走完后续流程');
+  const bpNodes = state.run?.blueprintSnapshot?.nodes;
+  const rollbackOptions =
+    bpNodes && bpNodes.length > 0
+      ? [
+          { value: '', label: '让总控自己判断要退回给哪位同事' },
+          ...bpNodes.map((n, idx) => ({
+            value: n.nodeId,
+            label: `退回第 ${idx + 1} 步：${n.slotName}`,
+          })),
+        ]
+      : [...STAGE_ROLLBACK_OPTIONS];
 
   return (
     <Panel
       title={
         <Inline>
           <AgentAvatar roleOrStage="SUPERVISOR_AGENT" size="sm" mood="working" showSpeakingWaves />
-          <span>林总管 (Supervisor Agent) 自然语言调度与多分支版本演进历史</span>
+          <span>改过几版 · 想返工随时回退</span>
         </Inline>
       }
-      subtitle="任何回退都会基于父节点衍生独立 DAG 分支，旧分支快照永久不可变留档"
+      subtitle="每次让团队重改都会留好老版本的完整备份，随时可以对比或切回去"
       actions={
-        <StatusChip tone="cyan" dot>
-          历史版本完整保留 · 零覆盖污染
+        <StatusChip tone="success" dot>
+          老版本永远保留 · 不会弄丢
         </StatusChip>
       }
     >
       <Stack gap="loose">
-        <Card inset title="向总管下达自然语言回退与分叉重做指令">
+        <Card inset title="告诉陈工怎么返工调整（用大白话直接说就行）">
           <div className="form-row">
-            <Select
-              ariaLabel="选择目标回退步骤"
+            <ChoiceRow
+              ariaLabel="选择想退回到哪一步"
               value={stageId}
-              options={[...STAGE_ROLLBACK_OPTIONS]}
+              options={rollbackOptions}
               onChange={setStageId}
+              layout="stack"
             />
             <Input
-              ariaLabel="总管回退指令内容"
+              ariaLabel="修改要求"
               value={instruction}
               onChange={setInstruction}
-              placeholder="输入给总管 Agent 的回退重做指令..."
+              placeholder="比如：让设计师把按钮放大一点，并重新走后面的流程…"
             />
             <Button
               variant="primary"
               disabled={!instruction.trim()}
               onClick={() => instruction.trim() && onSendRollback(stageId, instruction.trim())}
             >
-              向总管发送回退指令
+              安排团队按这个要求重改
             </Button>
           </div>
         </Card>
 
         <div className="dag-history-layout">
           <Stack gap="tight">
-            <SectionLabel>项目各分支步骤版本演进全记录（旧版快照默认折叠）</SectionLabel>
+            <SectionLabel>历次改版记录（老版本默认收起）</SectionLabel>
             <BranchEvolution
               snapshots={state.run?.snapshots ?? []}
               branches={state.run?.branches ?? []}
             />
           </Stack>
           <Stack gap="tight">
-            <SectionLabel>全部人为决策与回退操作时间轴</SectionLabel>
+            <SectionLabel>你的每一次拍板与返工记录</SectionLabel>
             <DecisionTimeline decisions={state.humanDecisions ?? []} />
           </Stack>
         </div>

@@ -11,6 +11,8 @@ export type RouteKey =
   | 'workspace'
   | 'gate-center'
   | 'dag-supervisor'
+  | 'agent-studio'
+  | 'workflow-builder'
   | 'sandbox-explorer'
   | 'audit-rag'
   | 'admin-governance'
@@ -58,6 +60,30 @@ const NAV_ITEMS: ReadonlyArray<{ route: RouteKey; label: string; icon: React.Rea
         <circle cx="6" cy="18" r="3" />
         <circle cx="18" cy="12" r="3" />
         <path d="M6 9v6M8.5 7.5L15.5 11" />
+      </svg>
+    ),
+  },
+  {
+    route: 'agent-studio',
+    label: 'Agent 配置与培训工坊',
+    icon: (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
+        <rect x="4" y="4" width="16" height="16" rx="3" />
+        <circle cx="9" cy="10" r="1.5" />
+        <circle cx="15" cy="10" r="1.5" />
+        <path d="M9 15h6" />
+      </svg>
+    ),
+  },
+  {
+    route: 'workflow-builder',
+    label: '工作流蓝图与装配',
+    icon: (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
+        <rect x="3" y="4" width="6" height="6" rx="1" />
+        <rect x="15" y="4" width="6" height="6" rx="1" />
+        <rect x="9" y="15" width="6" height="6" rx="1" />
+        <path d="M9 7h6M6 10v2l6 3M18 10v2l-6 3" />
       </svg>
     ),
   },

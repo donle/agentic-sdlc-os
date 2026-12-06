@@ -3,11 +3,58 @@
  * @description 企业级多角色研发协同系统前端强类型 DTO 接口契约定义。
  */
 
+export interface ProjectTeamDto {
+  readonly teamId: string;
+  readonly teamName: string;
+  readonly description: string;
+}
+
+export interface AgentDialogueMessageDto {
+  readonly messageId: string;
+  readonly stageId: string;
+  readonly kind:
+    | 'SUPERVISOR_DISPATCH'
+    | 'AGENT_TO_AI'
+    | 'AI_TO_AGENT'
+    | 'CONTRACT_RETRY'
+    | 'CACHE_REUSE'
+    | 'PEER_NEGOTIATION'
+    | 'DELIVERABLE_SUBMIT'
+    | 'HUMAN_VERDICT';
+  readonly senderRole: string;
+  readonly receiverRole: string;
+  readonly senderLabel: string;
+  readonly headline: string;
+  readonly body: string;
+  readonly rawPayload?: string;
+  readonly modelUsed?: string;
+  readonly tokensConsumed?: number;
+  readonly usedLiveGateway?: boolean;
+  readonly snapshotId?: string;
+  readonly conflictPoint?: string;
+  readonly optionA?: string;
+  readonly optionB?: string;
+  readonly timestampIso: string;
+}
+
+export interface StageDialogueThreadDto {
+  readonly stageId: string;
+  readonly branchId: string;
+  readonly snapshotId?: string;
+  readonly agentRole: string;
+  readonly status: 'completed' | 'active' | 'waiting_human' | 'pending';
+  readonly modelUsed?: string;
+  readonly tokensConsumed: number;
+  readonly messages: ReadonlyArray<AgentDialogueMessageDto>;
+}
+
 export interface EnterpriseUserDto {
   readonly userId: string;
   readonly displayName: string;
   readonly jobTitle: string;
   readonly department: string;
+  readonly teamId?: string;
+  readonly teamName?: string;
   readonly tier: 'PROJECT_ADMIN' | 'STAGE_SPECIALIST';
   readonly specialistDomain: string;
   readonly counterpartAgentRole: string;
@@ -42,6 +89,8 @@ export interface RunListItemDto {
   readonly activeBranchId: string;
   readonly workflowTemplateId: string;
   readonly initiatorActor: string;
+  readonly teamId?: string;
+  readonly teamName?: string;
   readonly currentStageId?: string | null;
   readonly completedStagesCount?: number;
   readonly totalStagesCount?: number;
@@ -248,7 +297,11 @@ export interface RunSummaryDto {
   readonly title: string;
   readonly summary: string;
   readonly initiatorActor: string;
+  readonly teamId?: string;
+  readonly teamName?: string;
   readonly workflowTemplateId?: string;
+  readonly blueprintSnapshot?: WorkflowBlueprintDto | null;
+  readonly nodeStates?: Readonly<Record<string, string>>;
   readonly status: string;
   readonly activeBranchId: string;
   readonly branches: ReadonlyArray<string>;
@@ -261,9 +314,57 @@ export interface RunSummaryDto {
   readonly snapshots: ReadonlyArray<SnapshotRecordDto>;
 }
 
+export interface PmCoordinationNodeDto {
+  readonly nodeId: string;
+  readonly sequence: number;
+  readonly runId: string;
+  readonly branchId: string;
+  readonly stageId: string;
+  readonly kind:
+    | 'PROPOSAL_INTAKE'
+    | 'DISPATCH'
+    | 'RETURN'
+    | 'REVIEW_PASS'
+    | 'FEEDBACK'
+    | 'RELAY'
+    | 'ESCALATE'
+    | 'HUMAN_DECISION';
+  readonly fromRole: string;
+  readonly toRole: string;
+  readonly headline: string;
+  readonly detail: string;
+  readonly conflictPoint?: string;
+  readonly optionALabel?: string;
+  readonly optionBLabel?: string;
+  readonly chosenOptionTitle?: string;
+  readonly chosenOptionDetail?: string;
+  readonly alternativeOptionDetail?: string;
+  readonly userComment?: string;
+  readonly deliverableLabel: string;
+  readonly status: 'completed' | 'active' | 'waiting_human' | 'feedback_loop';
+  readonly snapshotId?: string;
+  readonly negotiationId?: string;
+  readonly riskScore?: number;
+  readonly tokensConsumed?: number;
+  readonly timestampIso: string;
+}
+
+export interface PmChatMessageDto {
+  readonly messageId: string;
+  readonly runId: string;
+  readonly sender: 'USER' | 'PM_AGENT';
+  readonly actorLabel: string;
+  readonly content: string;
+  readonly actionSummary?: string;
+  readonly referencedNodeIds: ReadonlyArray<string>;
+  readonly referencedStageId?: string;
+  readonly createdAtIso: string;
+}
+
 export interface DashboardStateDto {
   readonly hasActiveRun: boolean;
   readonly stagePipelineOrder: ReadonlyArray<string>;
+  readonly availableTeams?: ReadonlyArray<ProjectTeamDto>;
   readonly rbacContext?: RbacContextDto;
   readonly allRunsList?: ReadonlyArray<RunListItemDto>;
   readonly run?: RunSummaryDto;
@@ -275,6 +376,9 @@ export interface DashboardStateDto {
   readonly auditTimeline?: ReadonlyArray<AuditEntryDto>;
   readonly liveInteractionStream?: ReadonlyArray<WorkflowDomainEventDto>;
   readonly liveInteractionStreamTotal?: number;
+  readonly pmCoordinationNodes?: ReadonlyArray<PmCoordinationNodeDto>;
+  readonly pmChatHistory?: ReadonlyArray<PmChatMessageDto>;
+  readonly agentDialogueThreads?: ReadonlyArray<StageDialogueThreadDto>;
   readonly retrospectiveReport?: RetrospectiveReportDto;
   readonly workflowDslSummary?: {
     readonly workflowId: string;
@@ -303,6 +407,247 @@ export interface DashboardStateDto {
     readonly negativeExperienceLessonsCount: number;
     readonly lastSyncedAtIso: string;
   };
+  readonly agentProfiles?: ReadonlyArray<AgentProfileDto>;
+  readonly availablePlugins?: ReadonlyArray<AgentPluginManifestDto>;
+  readonly workflowBlueprints?: ReadonlyArray<WorkflowBlueprintDto>;
+  readonly skillCatalog?: ReadonlyArray<SkillDefinitionDto>;
+  readonly knowledgeBases?: ReadonlyArray<KnowledgeBaseDto>;
+}
+
+export interface AgentMcpServerDto {
+  readonly serverId: string;
+  readonly name: string;
+  readonly transport: 'http' | 'stdio';
+  readonly endpointOrCommand: string;
+  readonly args?: ReadonlyArray<string>;
+  readonly authEnvKey?: string;
+  readonly allowedTools?: ReadonlyArray<string>;
+  readonly readOnlyOnly?: boolean;
+}
+
+export interface AgentProfileDto {
+  readonly agentId: string;
+  readonly name: string;
+  readonly description: string;
+  readonly avatar: {
+    readonly emoji: string;
+    readonly accentColor: string;
+    readonly roleTitle: string;
+    readonly personName?: string;
+  };
+  readonly status: 'DRAFT' | 'TRAINING' | 'READY' | 'ARCHIVED';
+  readonly isBuiltinPreset?: boolean;
+  readonly legacyRoleCode?: string;
+  readonly personaSystemPrompt: string;
+  readonly modelPolicy: {
+    readonly primaryTier: string;
+    readonly helperTier?: string;
+    readonly escalateOnStagnation: boolean;
+  };
+  readonly runtime: {
+    readonly type: 'builtin' | 'acp';
+    readonly maxReActSteps: number;
+    readonly enableIndependentCritique: boolean;
+    readonly acpCommand?: string;
+    readonly acpArgs?: ReadonlyArray<string>;
+    readonly enforceLocalGateway?: boolean;
+  };
+  readonly knowledgeBaseIds: ReadonlyArray<string>;
+  readonly skillIds: ReadonlyArray<string>;
+  readonly mcpServers: ReadonlyArray<AgentMcpServerDto>;
+  readonly pluginIds?: ReadonlyArray<string>;
+  readonly evalCases: ReadonlyArray<{
+    readonly caseId: string;
+    readonly name: string;
+    readonly inputTitle: string;
+    readonly inputSummary: string;
+    readonly requirements: Readonly<Record<string, string>>;
+    readonly mustIncludeTerms?: ReadonlyArray<string>;
+    readonly forbiddenTerms?: ReadonlyArray<string>;
+  }>;
+  readonly updatedAtIso: string;
+}
+
+export interface SkillDefinitionDto {
+  readonly skillId: string;
+  readonly name: string;
+  readonly summary: string;
+  readonly loadMode: 'ALWAYS' | 'ON_DEMAND';
+  readonly triggerHints: ReadonlyArray<string>;
+  readonly instructionMarkdown: string;
+  readonly acceptanceChecklist: ReadonlyArray<string>;
+  readonly version: string;
+}
+
+export interface KnowledgeBaseDto {
+  readonly kbId: string;
+  readonly name: string;
+  readonly description: string;
+  readonly ownerAgentId?: string | null;
+  readonly tags: ReadonlyArray<string>;
+  readonly documentCount: number;
+  readonly chunkCount: number;
+  readonly documents?: ReadonlyArray<{
+    readonly documentId: string;
+    readonly title: string;
+    readonly chunkCount: number;
+    readonly tags: ReadonlyArray<string>;
+  }>;
+}
+
+export interface WorkflowSlotNodeDto {
+  readonly nodeId: string;
+  readonly slotName: string;
+  readonly responsibilityPrompt: string;
+  readonly boundAgentId: string | null;
+  readonly gatePolicy: {
+    readonly mode: 'RISK_BASED' | 'FORCE_HUMAN_GATE';
+    readonly lowRiskAction: 'AUTO_PASS_WITH_AUDIT' | 'BLOCK_FOR_HUMAN';
+    readonly highRiskAction: 'BLOCK_FOR_HUMAN';
+    readonly ownerRole: string;
+  };
+  readonly requiredHumanRoles?: ReadonlyArray<string>;
+  readonly layout?: { readonly x: number; readonly y: number };
+}
+
+export interface WorkflowEdgeDto {
+  readonly edgeId: string;
+  readonly fromNodeId: string;
+  readonly toNodeId: string;
+  readonly kind: 'SEQUENCE' | 'DELEGATE' | 'NEGOTIATE' | 'LOOP_BACK';
+  readonly conditionExpr?: string;
+  readonly maxLoops?: number;
+  readonly topic?: string;
+}
+
+export interface WorkflowBlueprintDto {
+  readonly blueprintId: string;
+  readonly name: string;
+  readonly description: string;
+  readonly version: number;
+  readonly status: 'DRAFT' | 'READY';
+  readonly isBuiltinTemplate?: boolean;
+  readonly guardrails: {
+    readonly maxNegotiationTurns: number;
+    readonly maxExecutionRetries: number;
+    readonly tokenBudgetLimit: number;
+    readonly enableSemanticCache: boolean;
+    readonly enableFalseConsensusDiffGuard: boolean;
+    readonly highRiskScoreThreshold: number;
+  };
+  readonly nodes: ReadonlyArray<WorkflowSlotNodeDto>;
+  readonly edges: ReadonlyArray<WorkflowEdgeDto>;
+  readonly updatedAtIso: string;
+}
+
+export interface PlaygroundRunResultDto {
+  readonly ok: boolean;
+  readonly agentId: string;
+  readonly agentName: string;
+  readonly modelUsed: string;
+  readonly usedFallbackTemplate: boolean;
+  readonly artifact: Record<string, unknown> | null;
+  readonly contractValid: boolean;
+  readonly contractViolations: ReadonlyArray<string>;
+  readonly trace: ReadonlyArray<{
+    readonly stepIndex: number;
+    readonly kind: string;
+    readonly title: string;
+    readonly toolName?: string;
+    readonly resultSummary?: string;
+    readonly durationMs: number;
+  }>;
+  readonly toolsInvoked: ReadonlyArray<string>;
+  readonly loadedSkills: ReadonlyArray<string>;
+  readonly kbHitsCount: number;
+  readonly tokensConsumed: number;
+  readonly durationMs: number;
+  readonly error?: string;
+}
+
+export interface AgentEvalReportDto {
+  readonly evalRunId: string;
+  readonly agentId: string;
+  readonly passedCases: number;
+  readonly totalCases: number;
+  readonly passRate: number;
+  readonly readyRecommended: boolean;
+  readonly results: ReadonlyArray<{
+    readonly caseId: string;
+    readonly name: string;
+    readonly passed: boolean;
+    readonly score: number;
+    readonly violations: ReadonlyArray<string>;
+  }>;
+  readonly createdAtIso: string;
+}
+
+export type RecommendedWorkbenchCapabilityId =
+  'code_editor' | 'html_preview' | 'doc_editor' | 'zip_export' | 'sandbox_test_runner';
+
+export interface AgentPluginManifestDto {
+  readonly pluginId: string;
+  readonly name: string;
+  readonly description: string;
+  readonly category: 'engineering' | 'design' | 'workspace' | 'compliance' | 'research' | 'custom';
+  readonly version: string;
+  readonly isBuiltin: boolean;
+  readonly providedToolNames: ReadonlyArray<string>;
+  readonly providedSkillIds: ReadonlyArray<string>;
+  readonly requiredVerificationTools: ReadonlyArray<string>;
+  readonly recommendedCapabilities?: ReadonlyArray<RecommendedWorkbenchCapabilityId>;
+}
+
+export interface RecommendedSquadRoleDto {
+  readonly slotId: string;
+  readonly slotName: string;
+  readonly agentId: string;
+  readonly roleTitle: string;
+  readonly recommendedPlugins: ReadonlyArray<string>;
+  readonly recommendedTools: ReadonlyArray<RecommendedWorkbenchCapabilityId>;
+  readonly rationale: string;
+}
+
+export interface RecommendedSquadPresetDto {
+  readonly squadId: string;
+  readonly name: string;
+  readonly category: 'engineering' | 'general' | 'research';
+  readonly tagline: string;
+  readonly description: string;
+  readonly blueprintId: string;
+  readonly recommendedEditorPlugins: ReadonlyArray<string>;
+  readonly recommendedHarnessPlugins: ReadonlyArray<string>;
+  readonly recommendedWorkbenchCapabilities: ReadonlyArray<RecommendedWorkbenchCapabilityId>;
+  readonly roles: ReadonlyArray<RecommendedSquadRoleDto>;
+}
+
+export interface SandboxDiffFileDto {
+  readonly filePath: string;
+  readonly status: 'added' | 'modified' | 'deleted';
+  readonly addedLines: number;
+  readonly removedLines: number;
+  readonly patch: string;
+}
+
+export interface SandboxBranchDiffDto {
+  readonly runId: string;
+  readonly branchId: string;
+  readonly compareBranchId: string | null;
+  readonly totalFilesChanged: number;
+  readonly totalAddedLines: number;
+  readonly totalRemovedLines: number;
+  readonly files: ReadonlyArray<SandboxDiffFileDto>;
+}
+
+export interface RuntimeLlmGatewayStatusDto {
+  readonly liveHttpEnabled: boolean;
+  readonly baseUrl: string;
+  readonly highReasoningModel: string;
+  readonly localModel: string;
+  readonly hasApiKey: boolean;
+  readonly maskedApiKey: string;
+  readonly supportsJsonSchema: boolean;
+  readonly supportsResponseFormat: boolean;
 }
 
 /** 流程图单个阶段节点的渲染输入 */
@@ -328,6 +673,8 @@ export interface AuthUserDto {
   readonly displayName: string;
   readonly jobTitle: string;
   readonly department: string;
+  readonly teamId?: string;
+  readonly teamName?: string;
   readonly tier: 'PROJECT_ADMIN' | 'STAGE_SPECIALIST' | string;
   readonly specialistDomain: string;
   readonly counterpartAgentRole: string;

@@ -12,10 +12,12 @@ import {
   Inline,
   Input,
   MetricGrid,
+  ChoiceRow,
+  CountStep,
   Panel,
   SectionLabel,
-  Select,
   Stack,
+  Tick,
   StatusChip,
   Text,
 } from '../../kit/index.ts';
@@ -26,6 +28,7 @@ import type {
   DashboardStateDto,
   LoginAuditEntryDto,
   ModelBaselineCheckDto,
+  RuntimeLlmGatewayStatusDto,
 } from '../types.ts';
 
 const STAGE_OPTIONS: ReadonlyArray<{ id: string; label: string }> = [
@@ -96,9 +99,20 @@ export function AdminGovernanceView({
   const [newTier, setNewTier] = useState<'PROJECT_ADMIN' | 'STAGE_SPECIALIST'>('STAGE_SPECIALIST');
   const [newDomain, setNewDomain] = useState('SOFTWARE_ENGINEERING');
   const [newStages, setNewStages] = useState<string[]>(['STAGE_3B_ENGINEER']);
+  const [newTeamId, setNewTeamId] = useState('team-core-platform');
   const [editingUserId, setEditingUserId] = useState<string | null>(null);
   const [editingStages, setEditingStages] = useState<string[]>([]);
   const [issuedCredentialHint, setIssuedCredentialHint] = useState<string | null>(null);
+
+  const [llmStatus, setLlmStatus] = useState<RuntimeLlmGatewayStatusDto | null>(null);
+  const [llmLiveEnabled, setLlmLiveEnabled] = useState(false);
+  const [llmBaseUrl, setLlmBaseUrl] = useState('https://api.openai.com');
+  const [llmApiKey, setLlmApiKey] = useState('');
+  const [llmHighModel, setLlmHighModel] = useState('');
+  const [llmLocalModel, setLlmLocalModel] = useState('');
+  const [llmSupportsSchema, setLlmSupportsSchema] = useState(true);
+  const [llmSaving, setLlmSaving] = useState(false);
+  const [llmProbeHint, setLlmProbeHint] = useState<string | null>(null);
 
   useEffect(() => {
     setMaxTurns(state.workflowDslSummary?.maxNegotiationTurns ?? 3);
@@ -113,12 +127,19 @@ export function AdminGovernanceView({
       return;
     }
     try {
-      const [users, entries] = await Promise.all([
+      const [users, entries, gw] = await Promise.all([
         apiClient.listAdminUsers(),
         apiClient.fetchLoginAudit({ limit: 20 }),
+        apiClient.fetchLlmGatewayStatus(),
       ]);
       setAdminUsers(users);
       setAuditEntries(entries);
+      setLlmStatus(gw);
+      setLlmLiveEnabled(gw.liveHttpEnabled);
+      setLlmBaseUrl(gw.baseUrl);
+      setLlmHighModel(gw.highReasoningModel);
+      setLlmLocalModel(gw.localModel);
+      setLlmSupportsSchema(gw.supportsJsonSchema);
     } catch {
       // 非管理员或鉴权未就绪时保留花名册只读视图
     }
@@ -144,6 +165,7 @@ export function AdminGovernanceView({
     }
     const preset =
       DOMAIN_AGENT_PRESETS.find((p) => p.domain === newDomain) ?? DOMAIN_AGENT_PRESETS[3];
+    const teamSpec = (state.availableTeams ?? []).find((t) => t.teamId === newTeamId);
     try {
       const created = await apiClient.createAdminUser({
         username: newUsername.trim(),
@@ -154,6 +176,8 @@ export function AdminGovernanceView({
         specialistDomain: preset.domain,
         counterpartAgentRole: preset.agentRole,
         ownedStageIds: newStages,
+        teamId: teamSpec?.teamId ?? newTeamId,
+        teamName: teamSpec?.teamName,
       });
       setIssuedCredentialHint(
         `已创建账号 [${created.user.username}]（${created.user.displayName}），一次性初始临时口令：${created.tempPassword ?? '(已设置)'}`,
@@ -234,18 +258,18 @@ export function AdminGovernanceView({
                   />
                 </div>
                 <div className="form-row">
-                  <Select
+                  <ChoiceRow
                     ariaLabel="成员角色层级"
                     value={newTier}
                     onChange={(val) =>
                       setNewTier(val === 'PROJECT_ADMIN' ? 'PROJECT_ADMIN' : 'STAGE_SPECIALIST')
                     }
                     options={[
-                      { value: 'STAGE_SPECIALIST', label: '环节专业负责人 (STAGE_SPECIALIST)' },
-                      { value: 'PROJECT_ADMIN', label: '项目最高管理员 (PROJECT_ADMIN)' },
+                      { value: 'STAGE_SPECIALIST', label: '环节专业负责人' },
+                      { value: 'PROJECT_ADMIN', label: '项目最高管理员' },
                     ]}
                   />
-                  <Select
+                  <ChoiceRow
                     ariaLabel="专业领域与搭档 Agent"
                     value={newDomain}
                     onChange={setNewDomain}
@@ -254,23 +278,30 @@ export function AdminGovernanceView({
                       label: p.label,
                     }))}
                   />
+                  {(state.availableTeams ?? []).length > 0 ? (
+                    <ChoiceRow
+                      ariaLabel="所属项目 Team"
+                      value={newTeamId}
+                      onChange={setNewTeamId}
+                      options={(state.availableTeams ?? []).map((t) => ({
+                        value: t.teamId,
+                        label: t.teamName,
+                      }))}
+                    />
+                  ) : null}
                 </div>
                 <Inline wrap>
                   <Text variant="xs" tone="secondary">
                     负责把关步骤：
                   </Text>
                   {STAGE_OPTIONS.map((st) => (
-                    <label
+                    <Tick
                       key={st.id}
-                      style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 12 }}
+                      checked={newStages.includes(st.id)}
+                      onChange={() => setNewStages((prev) => toggleStageInList(prev, st.id))}
                     >
-                      <input
-                        type="checkbox"
-                        checked={newStages.includes(st.id)}
-                        onChange={() => setNewStages((prev) => toggleStageInList(prev, st.id))}
-                      />
                       {st.label}
-                    </label>
+                    </Tick>
                   ))}
                 </Inline>
                 <Inline>
@@ -335,6 +366,11 @@ export function AdminGovernanceView({
                       <td>
                         {u.jobTitle}{' '}
                         <span style={{ color: 'var(--text-muted)' }}>({u.department})</span>
+                        {u.teamName ? (
+                          <div style={{ marginTop: 4 }}>
+                            <StatusChip tone="brand">{u.teamName}</StatusChip>
+                          </div>
+                        ) : null}
                       </td>
                       <td>
                         <code>{u.counterpartAgentRole}</code>
@@ -343,24 +379,15 @@ export function AdminGovernanceView({
                         {isEditing ? (
                           <Inline wrap>
                             {STAGE_OPTIONS.map((st) => (
-                              <label
+                              <Tick
                                 key={st.id}
-                                style={{
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  gap: 3,
-                                  fontSize: 11,
-                                }}
+                                checked={editingStages.includes(st.id)}
+                                onChange={() =>
+                                  setEditingStages((prev) => toggleStageInList(prev, st.id))
+                                }
                               >
-                                <input
-                                  type="checkbox"
-                                  checked={editingStages.includes(st.id)}
-                                  onChange={() =>
-                                    setEditingStages((prev) => toggleStageInList(prev, st.id))
-                                  }
-                                />
                                 {st.label}
-                              </label>
+                              </Tick>
                             ))}
                             <Button
                               size="sm"
@@ -547,6 +574,109 @@ export function AdminGovernanceView({
         </Panel>
       ) : null}
 
+      {isAdmin ? (
+        <Panel
+          title="实时大模型网关配置与连通性体检 (BYOM)"
+          actions={
+            <StatusChip tone={llmStatus?.liveHttpEnabled ? 'success' : 'warn'} dot>
+              {llmStatus?.liveHttpEnabled
+                ? `实时 AI 已开启${llmStatus.hasApiKey ? ` (${llmStatus.maskedApiKey})` : ''}`
+                : '当前为离线内置推演模式'}
+            </StatusChip>
+          }
+        >
+          <Stack gap="normal">
+            <div className="form-row">
+              <Input
+                ariaLabel="模型网关地址"
+                placeholder="Base URL（如 https://api.openai.com 或 https://api.deepseek.com）"
+                value={llmBaseUrl}
+                onChange={setLlmBaseUrl}
+              />
+              <Input
+                ariaLabel="API Key"
+                placeholder={
+                  llmStatus?.hasApiKey
+                    ? `已配置 (${llmStatus.maskedApiKey})，留空保留原 Key`
+                    : '输入 API Key（仅存当前服务内存，不写入源码）'
+                }
+                value={llmApiKey}
+                onChange={setLlmApiKey}
+              />
+            </div>
+            <div className="form-row">
+              <Input
+                ariaLabel="高阶推理模型"
+                placeholder="高阶模型名（如 gpt-4o / deepseek-chat / claude-3-7-sonnet）"
+                value={llmHighModel}
+                onChange={setLlmHighModel}
+              />
+              <Input
+                ariaLabel="轻量执行模型"
+                placeholder="执行模型名（如 gpt-4o-mini / qwen2.5-coder）"
+                value={llmLocalModel}
+                onChange={setLlmLocalModel}
+              />
+            </div>
+            <Inline wrap>
+              <Tick checked={llmLiveEnabled} onChange={setLlmLiveEnabled}>
+                启用实时大模型 HTTP 调用（LITELLM_ENABLE_LIVE_HTTP）
+              </Tick>
+              <Tick checked={llmSupportsSchema} onChange={setLlmSupportsSchema}>
+                网关支持 strict json_schema（DeepSeek/部分兼容接口建议取消勾选）
+              </Tick>
+            </Inline>
+            <Inline wrap>
+              <Button
+                variant="primary"
+                size="sm"
+                loading={llmSaving}
+                disabled={llmSaving}
+                onClick={async () => {
+                  setLlmSaving(true);
+                  setLlmProbeHint(null);
+                  try {
+                    const res = await apiClient.updateLlmGatewayConfig({
+                      liveHttpEnabled: llmLiveEnabled,
+                      baseUrl: llmBaseUrl.trim() || undefined,
+                      apiKey: llmApiKey.trim() || undefined,
+                      highReasoningModel: llmHighModel.trim() || undefined,
+                      localModel: llmLocalModel.trim() || undefined,
+                      supportsJsonSchema: llmSupportsSchema,
+                      runProbe: llmLiveEnabled,
+                    });
+                    setLlmStatus(res.status);
+                    setLlmApiKey('');
+                    if (res.baselineReport) {
+                      setLlmProbeHint(
+                        `${res.baselineReport.modelIdentifier}：${res.baselineReport.recommendation}`,
+                      );
+                    }
+                    onBanner(
+                      res.status.liveHttpEnabled
+                        ? `实时模型网关已激活（${res.status.highReasoningModel}）`
+                        : '已保存网关配置（当前仍处于离线推演模式）',
+                      'success',
+                    );
+                  } catch (err) {
+                    onBanner(err instanceof Error ? err.message : '保存模型配置失败', 'error');
+                  } finally {
+                    setLlmSaving(false);
+                  }
+                }}
+              >
+                {llmLiveEnabled ? '保存并探测模型连通性' : '保存模型配置'}
+              </Button>
+            </Inline>
+            {llmProbeHint ? (
+              <Callout tone="info" title="连通性与 JSON 遵循度基线检查结果">
+                <Text variant="xs">{llmProbeHint}</Text>
+              </Callout>
+            ) : null}
+          </Stack>
+        </Panel>
+      ) : null}
+
       <div className="main-grid">
         <Panel
           title="项目流程与讨论规则设置"
@@ -559,36 +689,29 @@ export function AdminGovernanceView({
           <Stack gap="normal">
             <div className="form-row">
               <label style={{ minWidth: 220, fontSize: 12.5 }}>Agent 自动讨论最大轮次上限:</label>
-              <input
-                type="number"
-                className="input-control"
+              <CountStep
+                ariaLabel="自动讨论最大轮次"
                 min={1}
                 max={10}
                 value={maxTurns}
-                onChange={(ev) => setMaxTurns(Number(ev.target.value))}
+                onChange={setMaxTurns}
               />
             </div>
             <div className="form-row">
               <label style={{ minWidth: 220, fontSize: 12.5 }}>
                 需人工确认的风险分数线 (0-100):
               </label>
-              <input
-                type="number"
-                className="input-control"
+              <CountStep
+                ariaLabel="风险分数线"
                 min={20}
                 max={100}
                 value={riskThreshold}
-                onChange={(ev) => setRiskThreshold(Number(ev.target.value))}
+                onChange={setRiskThreshold}
               />
             </div>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5 }}>
-              <input
-                type="checkbox"
-                checked={allowCross}
-                onChange={(ev) => setAllowCross(ev.target.checked)}
-              />
-              允许各环节负责人通过总管 Agent 发起跨步骤回退
-            </label>
+            <Tick checked={allowCross} onChange={setAllowCross}>
+              允许各环节负责人通过总管发起跨步骤回退
+            </Tick>
             <Inline wrap>
               <Button
                 variant="violet"

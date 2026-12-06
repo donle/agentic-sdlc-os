@@ -1,24 +1,43 @@
 /**
  * @file AgentAvatar.tsx
- * @description 拟人化 Agent 岗位插图头像组件：支持角色插图渲染、多尺寸、动态情绪光环与气泡状态徽章。
+ * @description 拟人化动漫立绘头像包装组件：直接复用高清动漫插画 Buddy，叠加清晰状态小圆点。
  */
 
-import { useState, type CSSProperties } from 'react';
+import type { CSSProperties } from 'react';
 import { personaFor, type AgentMood } from '../lib/agentPersona.ts';
+import { Buddy, buddyColor } from './Buddy.tsx';
 
 export type AgentAvatarSize = 'xs' | 'sm' | 'md' | 'lg' | 'xl';
 
-const MOOD_BADGE: Record<AgentMood, { emoji: string; label: string }> = {
-  idle: { emoji: '☕', label: '待命中' },
-  thinking: { emoji: '💭', label: '思考推演' },
-  working: { emoji: '⚡', label: '作业中' },
-  cache: { emoji: '✨', label: '缓存复用' },
-  talking: { emoji: '💬', label: '交流协商' },
-  retrying: { emoji: '🔄', label: '自愈重修' },
-  waiting: { emoji: '🙋', label: '待您拍板' },
-  celebrating: { emoji: '🎉', label: '已放行' },
-  alert: { emoji: '↩️', label: '需重做' },
-  archived: { emoji: '🕘', label: '已归档' },
+const MOOD_LABEL: Record<AgentMood, string> = {
+  idle: '空闲中',
+  thinking: '在想办法',
+  working: '正在干活',
+  cache: '参考了老方案',
+  talking: '在沟通',
+  retrying: '在返工',
+  waiting: '等你看一下',
+  celebrating: '已通过',
+  alert: '被退回了',
+  archived: '旧版本',
+};
+
+const DOT_TONE: Partial<Record<AgentMood, string>> = {
+  waiting: 'wait',
+  celebrating: 'ok',
+  alert: 'bad',
+  retrying: 'bad',
+  working: 'busy',
+  thinking: 'busy',
+  talking: 'busy',
+};
+
+const SIZE_MAP: Record<AgentAvatarSize, number> = {
+  xs: 26,
+  sm: 36,
+  md: 44,
+  lg: 60,
+  xl: 82,
 };
 
 export function AgentAvatar({
@@ -38,49 +57,20 @@ export function AgentAvatar({
   className?: string;
   title?: string;
 }) {
-  const [imgFailed, setImgFailed] = useState(false);
   const persona = personaFor(roleOrStage);
-  const badge = MOOD_BADGE[mood];
-
-  const style = {
-    '--agent-accent': persona.accentColor,
-    '--agent-soft': persona.softBg,
-  } as CSSProperties;
+  const tone = DOT_TONE[mood];
+  const style = { '--chip-color': buddyColor(roleOrStage) } as CSSProperties;
 
   return (
     <span
-      className={`agent-avatar agent-avatar--${size} agent-mood--${mood} ${className}`.trim()}
+      className={`buddy-chip buddy-chip--${size} ${className}`.trim()}
       style={style}
-      title={title ?? `${persona.personName} · ${persona.roleTitle}`}
-      aria-label={`${persona.personName} (${persona.codename})`}
+      title={title ?? `${persona.personName} · ${persona.roleTitle} · ${MOOD_LABEL[mood]}`}
     >
-      <span className="agent-avatar-ring" aria-hidden="true" />
-      <span className="agent-avatar-frame">
-        {!imgFailed ? (
-          <img
-            src={persona.avatarSrc}
-            alt={`${persona.personName} · ${persona.codename}`}
-            className="agent-avatar-img"
-            loading="lazy"
-            onError={() => setImgFailed(true)}
-          />
-        ) : (
-          <span className="agent-avatar-fallback" aria-hidden="true">
-            {persona.propEmoji}
-          </span>
-        )}
-      </span>
-      {showSpeakingWaves ? (
-        <span className="agent-speaking-waves" aria-hidden="true">
-          <i />
-          <i />
-          <i />
-        </span>
-      ) : null}
-      {showMoodBadge ? (
-        <span className="agent-avatar-mood-badge" title={badge.label} aria-label={badge.label}>
-          {badge.emoji}
-        </span>
+      <Buddy roleOrStage={roleOrStage} mood={mood} size={SIZE_MAP[size]} />
+      {showSpeakingWaves ? <span className="buddy-chip-wave" aria-hidden="true" /> : null}
+      {showMoodBadge && tone ? (
+        <span className={`buddy-chip-dot is-${tone}`} aria-label={MOOD_LABEL[mood]} />
       ) : null}
     </span>
   );

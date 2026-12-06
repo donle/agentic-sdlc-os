@@ -3,7 +3,8 @@
  * @description Meridian UI 操作类组件：按钮、表单控件、分段控件。
  */
 
-import type { ChangeEvent, ReactNode } from 'react';
+import type { ReactNode } from 'react';
+import { Lamp, PaperLine, PaperNote, Tick, WoodSlider } from './Atelier.tsx';
 import { Icon, type IconName } from './Icon.tsx';
 import { Text } from './Typography.tsx';
 
@@ -198,20 +199,18 @@ export function Input({
   invalid = false,
   mono = false,
   ariaLabel,
-  id,
   className,
 }: InputProps) {
   return (
-    <input
-      id={id}
-      type="text"
-      className={['m-input', mono ? 'm-mono' : '', className ?? ''].filter(Boolean).join(' ')}
+    <PaperLine
       value={value}
+      onChange={onChange}
       placeholder={placeholder}
       disabled={disabled}
-      aria-label={ariaLabel}
-      aria-invalid={invalid || undefined}
-      onChange={(ev: ChangeEvent<HTMLInputElement>) => onChange(ev.target.value)}
+      invalid={invalid}
+      mono={mono}
+      ariaLabel={ariaLabel}
+      className={className}
     />
   );
 }
@@ -236,63 +235,19 @@ export function Textarea({
   disabled = false,
   invalid = false,
   ariaLabel,
-  id,
   className,
 }: TextareaProps) {
   return (
-    <textarea
-      id={id}
-      className={['m-textarea', className ?? ''].filter(Boolean).join(' ')}
+    <PaperNote
       value={value}
-      rows={rows}
+      onChange={onChange}
       placeholder={placeholder}
+      rows={rows}
       disabled={disabled}
-      aria-label={ariaLabel}
-      aria-invalid={invalid || undefined}
-      onChange={(ev: ChangeEvent<HTMLTextAreaElement>) => onChange(ev.target.value)}
+      invalid={invalid}
+      ariaLabel={ariaLabel}
+      className={className}
     />
-  );
-}
-
-export interface SelectOption {
-  readonly value: string;
-  readonly label: string;
-}
-
-export interface SelectProps {
-  readonly value: string;
-  readonly options: ReadonlyArray<SelectOption>;
-  readonly onChange: (value: string) => void;
-  readonly disabled?: boolean;
-  readonly ariaLabel?: string;
-  readonly id?: string;
-  readonly className?: string;
-}
-
-export function Select({
-  value,
-  options,
-  onChange,
-  disabled = false,
-  ariaLabel,
-  id,
-  className,
-}: SelectProps) {
-  return (
-    <select
-      id={id}
-      className={['m-select', className ?? ''].filter(Boolean).join(' ')}
-      value={value}
-      disabled={disabled}
-      aria-label={ariaLabel}
-      onChange={(ev: ChangeEvent<HTMLSelectElement>) => onChange(ev.target.value)}
-    >
-      {options.map((opt) => (
-        <option key={opt.value} value={opt.value}>
-          {opt.label}
-        </option>
-      ))}
-    </select>
   );
 }
 
@@ -304,18 +259,8 @@ export interface SwitchProps {
   readonly className?: string;
 }
 
-export function Switch({ checked, onChange, disabled = false, ariaLabel, className }: SwitchProps) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={ariaLabel}
-      disabled={disabled}
-      className={['m-switch', className ?? ''].filter(Boolean).join(' ')}
-      onClick={() => onChange(!checked)}
-    />
-  );
+export function Switch({ checked, onChange, disabled = false, ariaLabel }: SwitchProps) {
+  return <Lamp checked={checked} onChange={onChange} disabled={disabled} ariaLabel={ariaLabel} />;
 }
 
 export interface CheckboxProps {
@@ -326,26 +271,8 @@ export interface CheckboxProps {
   readonly className?: string;
 }
 
-export function Checkbox({
-  checked,
-  onChange,
-  ariaLabel,
-  disabled = false,
-  className,
-}: CheckboxProps) {
-  return (
-    <button
-      type="button"
-      role="checkbox"
-      aria-checked={checked}
-      aria-label={ariaLabel}
-      disabled={disabled}
-      className={['m-checkbox', className ?? ''].filter(Boolean).join(' ')}
-      onClick={() => onChange(!checked)}
-    >
-      {checked ? <Icon name="check" size={11} /> : null}
-    </button>
-  );
+export function Checkbox({ checked, onChange, ariaLabel, disabled = false }: CheckboxProps) {
+  return <Tick checked={checked} onChange={onChange} disabled={disabled} ariaLabel={ariaLabel} />;
 }
 
 export interface SliderProps {
@@ -367,19 +294,16 @@ export function Slider({
   onChange,
   ariaLabel,
   disabled = false,
-  className,
 }: SliderProps) {
   return (
-    <input
-      type="range"
-      className={['m-slider', className ?? ''].filter(Boolean).join(' ')}
+    <WoodSlider
       value={value}
       min={min}
       max={max}
       step={step}
+      onChange={onChange}
+      ariaLabel={ariaLabel}
       disabled={disabled}
-      aria-label={ariaLabel}
-      onChange={(ev: ChangeEvent<HTMLInputElement>) => onChange(Number(ev.target.value))}
     />
   );
 }

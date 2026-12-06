@@ -1186,12 +1186,11 @@
   background: var(--m-overlay);
   backdrop-filter: blur(3px);
   z-index: 200;
-  animation: m-fade var(--m-dur-2) var(--m-ease-out);
+  opacity: 0;
+  transition: opacity 0.28s ease;
 }
-@keyframes m-fade {
-  from {
-    opacity: 0;
-  }
+.m-overlay.is-shown {
+  opacity: 1;
 }
 .m-drawer {
   position: fixed;
@@ -1204,11 +1203,17 @@
   display: flex;
   flex-direction: column;
   z-index: 201;
-  transform: translateX(100%);
-  transition: transform var(--m-dur-3) var(--m-ease-out);
+  opacity: 0;
+  transition: opacity 0.28s ease;
 }
-.m-drawer--open {
-  transform: translateX(0);
+.m-drawer.is-shown {
+  opacity: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .m-overlay,
+  .m-drawer {
+    transition: none;
+  }
 }
 .m-drawer--sm {
   width: min(420px, 92vw);

@@ -1,34 +1,35 @@
 /**
  * @file AuditRagView.tsx
- * @description 协同动态（审计账本）与团队避坑经验知识库（Meridian UI Kit 视图）。
+ * @description 「成果 › 经验与记录」第 2 级视图：白话展示操作全记录 + 团队避坑经验笔记。
  */
 
 import { useState } from 'react';
 import {
   Button,
   Card,
+  ChoiceRow,
   EmptyState,
   Inline,
   Input,
   ListRow,
   Panel,
-  Select,
   Stack,
   StatusChip,
   Text,
 } from '../../kit/index.ts';
 import type { WorkbenchApiClient } from '../WorkbenchApiClient.ts';
 import { auditActorIcon, formatRelativeTime } from '../lib/display.ts';
+import { chineseStageTitle, humanizeText } from '../lib/plainLanguage.ts';
 import type { DashboardStateDto, RagQueryMatchDto } from '../types.ts';
 
 const AUDIT_LIMIT = 8;
 
 const RAG_STAGE_OPTIONS = [
-  { value: 'STAGE_1_PM', label: '步骤 1: PM 需求与埋点' },
-  { value: 'STAGE_2_PD', label: '步骤 2: PD 交互设计' },
-  { value: 'STAGE_3A_TECH_SPEC', label: '步骤 3a: Tech Lead 架构与表设计' },
-  { value: 'STAGE_3B_ENGINEER', label: '步骤 3b: Engineer 代码实现' },
-  { value: 'STAGE_4_QA', label: '步骤 4: QA 自动化测试' },
+  { value: 'STAGE_1_PM', label: '第 1 步：陈工（需求梳理）' },
+  { value: 'STAGE_2_PD', label: '第 2 步：林工（界面设计）' },
+  { value: 'STAGE_3A_TECH_SPEC', label: '第 3 步：赵工（技术方案）' },
+  { value: 'STAGE_3B_ENGINEER', label: '第 4 步：刘工（代码编写）' },
+  { value: 'STAGE_4_QA', label: '第 5 步：孙工（测试验收）' },
 ] as const;
 
 export function AuditRagView({
@@ -57,23 +58,23 @@ export function AuditRagView({
   return (
     <div className="main-grid">
       <Panel
-        title="项目全链路协同动态与签核记录"
+        title="谁做过什么（全过程记录）"
         actions={
           <StatusChip tone="brand" dot>
-            全员透明可追溯 · 共 {auditEntries.length} 条
+            共 {auditEntries.length} 条记录
           </StatusChip>
         }
       >
         <Stack gap="tight">
           {visible.length === 0 ? (
-            <EmptyState compact title="暂无审计动态记录" />
+            <EmptyState compact title="暂时还没有操作记录" />
           ) : (
             visible.map((entry) => (
               <ListRow
                 key={entry.entryId}
                 leading={<span>{auditActorIcon(entry.actionType)}</span>}
-                title={entry.summary}
-                meta={`${entry.actor} · ${entry.actionType} · ${formatRelativeTime(entry.timestampIso)}`}
+                title={humanizeText(entry.summary)}
+                meta={`${humanizeText(entry.actor)} · ${formatRelativeTime(entry.timestampIso)}`}
               />
             ))
           )}
@@ -84,36 +85,36 @@ export function AuditRagView({
               onClick={() => onExpandedChange(!expanded)}
             >
               {expanded
-                ? '收起审计记录 ▴'
-                : `展开更早的 ${auditEntries.length - visible.length} 条审计记录 ▾`}
+                ? '收起更早记录 ▴'
+                : `展开更早的 ${auditEntries.length - visible.length} 条记录 ▾`}
             </button>
           ) : null}
         </Stack>
       </Panel>
 
       <Panel
-        title="团队历史评审避坑经验知识库"
+        title="团队踩过的坑（下次自动避开）"
         actions={
-          <StatusChip tone="violet" dot>
-            自动注入对应步骤 Agent
+          <StatusChip tone="success" dot>
+            自动提醒对应同事
           </StatusChip>
         }
       >
         <Stack gap="normal">
-          <Card inset title="检索或沉淀团队避坑规范">
+          <Card inset title="搜一搜以前的教训，或记一条新提醒">
             <Stack gap="tight">
               <div className="form-row">
-                <Select
-                  ariaLabel="选择避坑经验适用步骤"
+                <ChoiceRow
+                  ariaLabel="给哪一步看的提醒"
                   value={ragStage}
                   options={[...RAG_STAGE_OPTIONS]}
                   onChange={setRagStage}
                 />
                 <Input
-                  ariaLabel="历史经验关键词或新规内容"
+                  ariaLabel="经验关键词或提醒内容"
                   value={ragText}
                   onChange={setRagText}
-                  placeholder="输入关键词检索历史经验，或录入新的团队设计/架构红线..."
+                  placeholder="输入关键词查找，或者写一条以后必须注意的规矩…"
                 />
               </div>
               <Inline wrap>
@@ -126,11 +127,11 @@ export function AuditRagView({
                         await apiClient.queryNegativeExperienceRag(ragStage, ragText.trim()),
                       );
                     } catch (err) {
-                      onBanner(err instanceof Error ? err.message : '检索失败', 'error');
+                      onBanner(err instanceof Error ? err.message : '搜索失败', 'error');
                     }
                   }}
                 >
-                  检索相关历史经验
+                  找相关经验
                 </Button>
                 <Button
                   size="sm"
@@ -143,16 +144,13 @@ export function AuditRagView({
                       setRagResults(null);
                       await apiClient.ingestNegativeExperienceLesson(ragStage, ragText.trim());
                       await onRefreshState();
-                      onBanner(
-                        '已沉淀至团队共享避坑经验库，后续对应步骤 Agent 将自动引用！',
-                        'success',
-                      );
+                      onBanner('记下来啦！以后对应同事干活前会自动先看这条提醒', 'success');
                     } catch (err) {
-                      onBanner(err instanceof Error ? err.message : '录入失败', 'error');
+                      onBanner(err instanceof Error ? err.message : '保存失败', 'error');
                     }
                   }}
                 >
-                  沉淀为团队共享避坑经验
+                  记成团队提醒
                 </Button>
               </Inline>
             </Stack>
@@ -161,8 +159,8 @@ export function AuditRagView({
           {ragRecords.length === 0 ? (
             <EmptyState
               compact
-              title="暂无匹配的团队历史经验"
-              description="可点击【沉淀为团队共享避坑经验】补充团队级评审红线。"
+              title="还没有相关经验"
+              description="点上面的「记成团队提醒」，就能让团队以后少踩坑。"
             />
           ) : (
             <Stack gap="tight">
@@ -173,21 +171,18 @@ export function AuditRagView({
                   title={
                     <Inline className="m-between" wrap>
                       <Inline>
-                        <StatusChip tone="violet">{rec.stageId}</StatusChip>
-                        <Text variant="sm" as="strong">
-                          {rec.recordId}
-                        </Text>
+                        <StatusChip tone="violet">{chineseStageTitle(rec.stageId)}</StatusChip>
                       </Inline>
                       {'similarityScore' in rec ? (
-                        <StatusChip tone="success">相关度: {rec.similarityScore}</StatusChip>
+                        <StatusChip tone="success">匹配度 {rec.similarityScore}</StatusChip>
                       ) : (
-                        <StatusChip tone="cyan">已共享给对应 Agent</StatusChip>
+                        <StatusChip tone="brand">已自动生效</StatusChip>
                       )}
                     </Inline>
                   }
                 >
                   <Text variant="sm" tone="secondary">
-                    {rec.desensitizedLesson}
+                    {humanizeText(rec.desensitizedLesson)}
                   </Text>
                 </Card>
               ))}
