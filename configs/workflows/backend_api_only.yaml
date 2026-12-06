@@ -6,8 +6,8 @@ workflow:
 
   guardrails:
     maxNegotiationTurns: 2
-    maxExecutionRetries: 2
-    tokenBudgetLimit: 90000
+    maxExecutionRetries: 1
+    tokenBudgetLimit: 1000000
     enableSemanticCache: true
     enableFalseConsensusDiffGuard: true
     highRiskScoreThreshold: 60

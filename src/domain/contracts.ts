@@ -5,6 +5,7 @@
  */
 
 import { AgentRole, BusinessRiskLevel, WorkflowStageId } from './enums.ts';
+import { validateJsonSchema } from './schemaValidator.ts';
 
 const PLACEHOLDER_WORD_PATTERN = /(?:\bTBD\b|\bTODO\b|待定|后续补充|暂不实现)/i;
 const ELLIPSIS_PATTERN = /(?:\.{3,}|…)/;
@@ -531,6 +532,90 @@ export class DataAnalysisArtifactContract implements IDomainArtifactContract {
     const errors: string[] = [];
     if (this.verifiedTrackingEvents.length === 0) {
       errors.push('DA 报告必须核验 Stage 1 定义的埋点事件');
+    }
+    return new ContractValidationResult(errors.length === 0, errors);
+  }
+}
+
+/**
+ * 通用动态结构化契约类（Phase 1）：
+ * 供任意自定义工作流槽位与独立配置型 Agent 使用，支持 JSON Schema 动态校验、
+ * 风险标签声明（riskFlags / declaredRiskLevel）、质询声明（challengeNote）与验收状态（passed）。
+ */
+export class DynamicJsonArtifactContract implements IDomainArtifactContract {
+  public readonly contractType: string;
+  public readonly stageId: WorkflowStageId;
+  public readonly producerRole: AgentRole;
+  public readonly schemaVersion = '1.0.0';
+  public readonly summary: string;
+  public readonly coreRequirementIds: ReadonlyArray<string>;
+  public readonly payload: Readonly<Record<string, unknown>>;
+  public readonly riskFlags: ReadonlyArray<string>;
+  public readonly declaredRiskLevel: BusinessRiskLevel;
+  public readonly challengeNote: string | null;
+  public readonly passed: boolean;
+  public readonly agentRationale?: string;
+  public readonly keyDecisions?: ReadonlyArray<ArtifactKeyDecision>;
+  private readonly outputSchema?: Record<string, unknown>;
+
+  public constructor(params: {
+    stageId: string;
+    producerRole: string;
+    summary: string;
+    coreRequirementIds: ReadonlyArray<string>;
+    payload?: Record<string, unknown>;
+    contractType?: string;
+    riskFlags?: ReadonlyArray<string>;
+    declaredRiskLevel?: BusinessRiskLevel;
+    challengeNote?: string | null;
+    passed?: boolean;
+    outputSchema?: Record<string, unknown>;
+    agentRationale?: string;
+    keyDecisions?: ReadonlyArray<ArtifactKeyDecision>;
+  }) {
+    this.contractType = params.contractType ?? 'DYNAMIC_JSON_ARTIFACT_CONTRACT';
+    this.stageId = params.stageId as WorkflowStageId;
+    this.producerRole = params.producerRole as AgentRole;
+    this.summary = params.summary;
+    this.coreRequirementIds = [...params.coreRequirementIds];
+    this.payload = { ...(params.payload ?? {}) };
+    this.riskFlags = [...(params.riskFlags ?? [])];
+    this.declaredRiskLevel = params.declaredRiskLevel ?? BusinessRiskLevel.LOW;
+    this.challengeNote =
+      params.challengeNote !== undefined && params.challengeNote !== null
+        ? String(params.challengeNote).trim() || null
+        : null;
+    this.passed = params.passed ?? true;
+    this.outputSchema = params.outputSchema;
+    if (params.agentRationale !== undefined) {
+      this.agentRationale = params.agentRationale;
+    }
+    if (params.keyDecisions !== undefined) {
+      this.keyDecisions = params.keyDecisions.map((d) => ({
+        decision: d.decision,
+        rationale: d.rationale,
+        tradeoffs: [...d.tradeoffs],
+      }));
+    }
+  }
+
+  public validateContractIntegrity(): ContractValidationResult {
+    const errors: string[] = [];
+    if (containsPlaceholderText(this.summary, true)) {
+      errors.push('动态阶段契约 summary 不得为空或包含 TBD/待定 等占位词');
+    }
+    if (this.outputSchema) {
+      const mergedForValidation: Record<string, unknown> = {
+        ...this.payload,
+        summary: this.summary,
+        coreRequirementIds: [...this.coreRequirementIds],
+        riskFlags: [...this.riskFlags],
+        declaredRiskLevel: this.declaredRiskLevel,
+        challengeNote: this.challengeNote,
+        passed: this.passed,
+      };
+      const schemaViolations = validateJsonSchema(mergedForValidation, this.outputSchema);
+      errors.push(...schemaViolations);
     }
     return new ContractValidationResult(errors.length === 0, errors);
   }

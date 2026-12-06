@@ -51,6 +51,26 @@ export class ScopeDiffReport {
   }
 }
 
+export type AgentDialogueKind =
+  'SUPERVISOR_DISPATCH' | 'AGENT_TO_AI' | 'AI_TO_AGENT' | 'CONTRACT_RETRY' | 'CACHE_REUSE';
+
+export interface AgentDialogueTurn {
+  readonly turnId: string;
+  readonly stageId: string;
+  readonly attempt: number;
+  readonly kind: AgentDialogueKind;
+  readonly senderRole: string;
+  readonly receiverRole: string;
+  readonly senderLabel: string;
+  readonly headline: string;
+  readonly body: string;
+  readonly rawPayload?: string;
+  readonly modelUsed?: string;
+  readonly tokensConsumed?: number;
+  readonly usedLiveGateway?: boolean;
+  readonly timestampIso: string;
+}
+
 /**
  * 不可变阶段快照备忘录 (Memento Pattern)
  * 用于在 DAG 状态机中保存每一步的执行快照；当总管 Agent 触发回退时，旧快照被标记为 SUPERSEDED，并从父快照 Fork 新分支。
@@ -72,6 +92,7 @@ export class StageSnapshotMemento {
   public readonly cacheHit: boolean;
   public readonly retryCount: number;
   public readonly tokensConsumed: number;
+  public readonly dialogueTurns: ReadonlyArray<AgentDialogueTurn>;
   public readonly createdAtIso: string;
   private lifecycleState: SnapshotLifecycleState;
 
@@ -92,6 +113,7 @@ export class StageSnapshotMemento {
     cacheHit: boolean;
     retryCount: number;
     tokensConsumed: number;
+    dialogueTurns?: ReadonlyArray<AgentDialogueTurn>;
     initialState: SnapshotLifecycleState;
     createdAtIso?: string;
   }) {
@@ -111,6 +133,7 @@ export class StageSnapshotMemento {
     this.cacheHit = params.cacheHit;
     this.retryCount = params.retryCount;
     this.tokensConsumed = params.tokensConsumed;
+    this.dialogueTurns = params.dialogueTurns ? [...params.dialogueTurns] : [];
     this.lifecycleState = params.initialState;
     this.createdAtIso = params.createdAtIso ?? new Date().toISOString();
   }
@@ -146,6 +169,7 @@ export class StageSnapshotMemento {
       cacheHit: this.cacheHit,
       retryCount: this.retryCount,
       tokensConsumed: this.tokensConsumed,
+      dialogueTurns: this.dialogueTurns,
       artifactSummary: this.artifact.summary,
       structuredSummary: {
         headline: this.artifact.summary,

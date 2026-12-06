@@ -53,6 +53,57 @@ export const SystemPermissionCode = {
 } as const;
 export type SystemPermissionCode = (typeof SystemPermissionCode)[keyof typeof SystemPermissionCode];
 
+export interface ProjectTeamSpec {
+  readonly teamId: string;
+  readonly teamName: string;
+  readonly description: string;
+}
+
+export const DEFAULT_PROJECT_TEAMS: ReadonlyArray<ProjectTeamSpec> = [
+  {
+    teamId: 'team-core-platform',
+    teamName: '核心产品与协同研发 Team',
+    description: '负责研发协同、权限治理与平台能力',
+  },
+  {
+    teamId: 'team-fintech',
+    teamName: '金融清分与结算 Team',
+    description: '负责多币种清分、资金对账与账务合规',
+  },
+  {
+    teamId: 'team-growth-bi',
+    teamName: '商业智能与增长 Team',
+    description: '负责数据分析、运营看板与增长工具',
+  },
+];
+
+export function resolveTeamMeta(
+  teamId?: string | null,
+  teamName?: string | null,
+): { readonly teamId: string; readonly teamName: string } {
+  const cleanId = teamId?.trim() || '';
+  const cleanName = teamName?.trim() || '';
+  const matched =
+    (cleanId ? DEFAULT_PROJECT_TEAMS.find((t) => t.teamId === cleanId) : undefined) ??
+    (cleanName ? DEFAULT_PROJECT_TEAMS.find((t) => t.teamName === cleanName) : undefined);
+  if (matched) {
+    return {
+      teamId: cleanId || matched.teamId,
+      teamName: cleanName || matched.teamName,
+    };
+  }
+  if (cleanId) {
+    return {
+      teamId: cleanId,
+      teamName: cleanName || cleanId,
+    };
+  }
+  return {
+    teamId: DEFAULT_PROJECT_TEAMS[0].teamId,
+    teamName: DEFAULT_PROJECT_TEAMS[0].teamName,
+  };
+}
+
 /**
  * 企业用户账号实体
  */
@@ -61,6 +112,8 @@ export class EnterpriseUserAccount {
   public readonly displayName: string;
   public readonly jobTitle: string;
   public readonly department: string;
+  public readonly teamId: string;
+  public readonly teamName: string;
   public readonly tier: UserHierarchyTier;
   public readonly specialistDomain: SpecialistDomain;
   public readonly counterpartAgentRole: AgentRole;
@@ -73,6 +126,8 @@ export class EnterpriseUserAccount {
     displayName: string;
     jobTitle: string;
     department: string;
+    teamId?: string;
+    teamName?: string;
     tier: UserHierarchyTier;
     specialistDomain: SpecialistDomain;
     counterpartAgentRole: AgentRole;
@@ -80,10 +135,13 @@ export class EnterpriseUserAccount {
     permissions: ReadonlyArray<SystemPermissionCode>;
     avatarBadge: string;
   }) {
+    const team = resolveTeamMeta(params.teamId, params.teamName);
     this.userId = params.userId;
     this.displayName = params.displayName;
     this.jobTitle = params.jobTitle;
     this.department = params.department;
+    this.teamId = team.teamId;
+    this.teamName = team.teamName;
     this.tier = params.tier;
     this.specialistDomain = params.specialistDomain;
     this.counterpartAgentRole = params.counterpartAgentRole;
@@ -110,6 +168,8 @@ export class EnterpriseUserAccount {
       displayName: this.displayName,
       jobTitle: this.jobTitle,
       department: this.department,
+      teamId: this.teamId,
+      teamName: this.teamName,
       tier: this.tier,
       specialistDomain: this.specialistDomain,
       counterpartAgentRole: this.counterpartAgentRole,

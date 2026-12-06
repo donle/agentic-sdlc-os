@@ -218,3 +218,73 @@ CREATE TABLE IF NOT EXISTS system_runtime_state (
     payload JSONB NOT NULL DEFAULT '{}'::jsonb,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- ============================================================================
+-- Phase 5 — 独立 Agent 资产、渐进式 Skill、正向知识库向量与自定义工作流蓝图表
+-- ============================================================================
+
+-- 16. 独立 Agent 配置资产表 (agent_profiles)
+CREATE TABLE IF NOT EXISTS agent_profiles (
+    agent_id VARCHAR(64) PRIMARY KEY,
+    name VARCHAR(128) NOT NULL,
+    status VARCHAR(32) NOT NULL DEFAULT 'DRAFT',
+    runtime_type VARCHAR(16) NOT NULL DEFAULT 'builtin',
+    profile_json JSONB NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 17. 渐进式 Skill 技能包表 (agent_skills)
+CREATE TABLE IF NOT EXISTS agent_skills (
+    skill_id VARCHAR(64) PRIMARY KEY,
+    name VARCHAR(128) NOT NULL,
+    load_mode VARCHAR(16) NOT NULL DEFAULT 'ON_DEMAND',
+    skill_json JSONB NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 18. 正向知识库元信息表 (knowledge_bases)
+CREATE TABLE IF NOT EXISTS knowledge_bases (
+    kb_id VARCHAR(64) PRIMARY KEY,
+    name VARCHAR(128) NOT NULL,
+    owner_agent_id VARCHAR(64) NULL,
+    metadata_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 19. 正向知识库语义分块向量表 (knowledge_chunks)
+CREATE TABLE IF NOT EXISTS knowledge_chunks (
+    chunk_id VARCHAR(96) PRIMARY KEY,
+    kb_id VARCHAR(64) NOT NULL REFERENCES knowledge_bases(kb_id) ON DELETE CASCADE,
+    document_id VARCHAR(96) NOT NULL,
+    document_title VARCHAR(255) NOT NULL,
+    chunk_index INT NOT NULL DEFAULT 0,
+    content TEXT NOT NULL,
+    tags JSONB NOT NULL DEFAULT '[]'::jsonb,
+    embedding vector NOT NULL,
+    embedding_source VARCHAR(32) NOT NULL DEFAULT 'HASH_FALLBACK',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_knowledge_chunks_kb
+    ON knowledge_chunks(kb_id, document_id);
+
+-- 20. 自定义工作流蓝图与槽位装配表 (workflow_blueprints)
+CREATE TABLE IF NOT EXISTS workflow_blueprints (
+    blueprint_id VARCHAR(64) PRIMARY KEY,
+    name VARCHAR(128) NOT NULL,
+    version INT NOT NULL DEFAULT 1,
+    status VARCHAR(16) NOT NULL DEFAULT 'DRAFT',
+    blueprint_json JSONB NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 21. 单 Agent 上岗评测记录表 (agent_eval_runs)
+CREATE TABLE IF NOT EXISTS agent_eval_runs (
+    eval_run_id VARCHAR(96) PRIMARY KEY,
+    agent_id VARCHAR(64) NOT NULL REFERENCES agent_profiles(agent_id) ON DELETE CASCADE,
+    pass_rate DOUBLE PRECISION NOT NULL,
+    report_json JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+ALTER TABLE rejected_history_rag ADD COLUMN IF NOT EXISTS agent_id VARCHAR(64) NULL;

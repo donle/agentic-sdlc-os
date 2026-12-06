@@ -17,9 +17,13 @@ export const AgentRole = {
   DATA_ANALYST: 'DA_AGENT',
 } as const;
 export type AgentRole = (typeof AgentRole)[keyof typeof AgentRole];
+/** 内置预设 Agent 角色（等同于 AgentRole） */
+export type BuiltinAgentRole = AgentRole;
+/** 开放式独立 Agent 标识（支持用户自定义任意数量的 Agent 资产） */
+export type AgentId = string;
 
 /**
- * 研发流水线标准阶段标识
+ * 研发流水线标准阶段标识（内置预设常量；自定义工作流可使用任意 WorkflowNodeId）
  */
 export const WorkflowStageId = {
   STAGE_0_INITIATION: 'STAGE_0_INITIATION',
@@ -31,6 +35,10 @@ export const WorkflowStageId = {
   STAGE_5_DA: 'STAGE_5_DA',
 } as const;
 export type WorkflowStageId = (typeof WorkflowStageId)[keyof typeof WorkflowStageId];
+/** 内置预设阶段标识（等同于 WorkflowStageId） */
+export type BuiltinWorkflowStageId = WorkflowStageId;
+/** 开放式自定义工作流节点/槽位标识 */
+export type WorkflowNodeId = string;
 
 /**
  * 不可变阶段快照 (StageSnapshotMemento) 的生命周期状态

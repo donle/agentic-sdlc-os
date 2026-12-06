@@ -7,8 +7,8 @@ workflow:
   # 全局协商与成本熔断守卫配置
   guardrails:
     maxNegotiationTurns: 3
-    maxExecutionRetries: 2
-    tokenBudgetLimit: 120000
+    maxExecutionRetries: 1
+    tokenBudgetLimit: 1500000
     enableSemanticCache: true
     enableFalseConsensusDiffGuard: true
     highRiskScoreThreshold: 60
