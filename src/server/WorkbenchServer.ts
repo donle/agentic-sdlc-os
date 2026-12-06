@@ -28,6 +28,7 @@ import type { ScenarioHints } from '../domain/scenario.ts';
 import { type AuthUserView, SessionService } from './auth/SessionService.ts';
 import { selectUserStore } from './auth/UserStore.ts';
 import { SseBridge } from './SseBridge.ts';
+import { tryHandleFrameworkAssetRoute } from './FrameworkAssetRoutes.ts';
 import { WorkflowDslLoader } from '../engine/WorkflowDslLoader.ts';
 import { WorkflowOrchestratorFacade } from '../engine/WorkflowOrchestratorFacade.ts';
 
@@ -166,8 +167,10 @@ data: ${frame}
     });
     await this.orchestrator.startProposalWorkflow({
       proposal: completedCodeProposal,
-      initiatorActor: '陈工 (PM · 资深产品经理)',
-      initiatorUserId: 'user-pm-01',
+      initiatorActor: '林敏 (金融PM · 清分产品经理)',
+      initiatorUserId: 'user-fin-pm-01',
+      teamId: 'team-fintech',
+      teamName: '金融清分与结算 Team',
     });
 
     // 项目 2（默认激活）：Stage 1 自愈达成 + Stage 2 PM/PD 3轮协商熔断等待拍板 + 后续含 DDL 高风险门禁
@@ -188,6 +191,8 @@ data: ${frame}
       proposal: initialProposal,
       initiatorActor: '陈工 (PM · 资深产品经理)',
       initiatorUserId: 'user-pm-01',
+      teamId: 'team-core-platform',
+      teamName: '核心产品与协同研发 Team',
       scenarioHints: { forceNegotiationDeadlock: true, forceTransientRetry: true },
     });
 
@@ -205,6 +210,12 @@ data: ${frame}
     try {
       await this.routeRequest(req, res);
     } catch (err) {
+      if (res.headersSent || res.writableEnded) {
+        if (!res.writableEnded) {
+          res.end();
+        }
+        return;
+      }
       if (err instanceof HttpRequestError) {
         const extraHeaders = err.retryAfterSec
           ? { 'Retry-After': String(err.retryAfterSec) }
@@ -583,7 +594,10 @@ data: ${frame}
       return;
     }
 
-    const body = method === 'POST' || method === 'PATCH' ? await this.readJsonBody(req) : undefined;
+    const body =
+      method === 'POST' || method === 'PATCH' || method === 'PUT'
+        ? await this.readJsonBody(req)
+        : undefined;
     const authCtx = this.resolveAuthContext(
       req,
       urlObj,
@@ -639,7 +653,15 @@ data: ${frame}
         return;
       }
       const subscribedRunId = urlObj.searchParams.get('runId')?.trim() || null;
-      const initialRunId = subscribedRunId ?? this.resolveDefaultRunId();
+      const hasSubscribedRun =
+        subscribedRunId !== null &&
+        this.orchestrator.stateEngine.getAllRuns().some((r) => r.runId === subscribedRunId);
+      const effectiveSubscribedRunId = hasSubscribedRun ? subscribedRunId : null;
+      const initialRunId = effectiveSubscribedRunId ?? this.resolveDefaultRunId();
+      const initialState = this.orchestrator.buildWorkbenchDashboardState(
+        initialRunId,
+        streamActorId,
+      );
       res.writeHead(
         200,
         this.buildSecurityHeaders({
@@ -647,10 +669,6 @@ data: ${frame}
           'Cache-Control': 'no-cache, no-transform',
           Connection: 'keep-alive',
         }),
-      );
-      const initialState = this.orchestrator.buildWorkbenchDashboardState(
-        initialRunId,
-        streamActorId,
       );
       res.write(`event: state_updated\ndata: ${JSON.stringify(initialState)}\n\n`);
 
@@ -663,12 +681,15 @@ data: ${frame}
             (frame, eventName, id) => {
               res.write(`id: ${id}\nevent: ${eventName}\ndata: ${frame}\n\n`);
             },
-            subscribedRunId ?? undefined,
+            effectiveSubscribedRunId ?? undefined,
           );
         }
       }
 
-      this.sseClients.set(res, { actorUserId: streamActorId, subscribedRunId });
+      this.sseClients.set(res, {
+        actorUserId: streamActorId,
+        subscribedRunId: effectiveSubscribedRunId,
+      });
       req.on('close', () => {
         this.sseClients.delete(res);
       });
@@ -903,6 +924,8 @@ data: ${frame}
         displayName: String(body?.displayName ?? ''),
         jobTitle: body?.jobTitle ? String(body.jobTitle) : undefined,
         department: body?.department ? String(body.department) : undefined,
+        teamId: body?.teamId ? String(body.teamId) : undefined,
+        teamName: body?.teamName ? String(body.teamName) : undefined,
         tier: String(body?.tier ?? 'STAGE_SPECIALIST'),
         specialistDomain: String(body?.specialistDomain ?? 'SOFTWARE_ENGINEERING'),
         counterpartAgentRole: String(body?.counterpartAgentRole ?? 'ENGINEER_AGENT'),
@@ -930,6 +953,8 @@ data: ${frame}
         displayName: body?.displayName ? String(body.displayName) : undefined,
         jobTitle: body?.jobTitle ? String(body.jobTitle) : undefined,
         department: body?.department !== undefined ? String(body.department) : undefined,
+        teamId: body?.teamId !== undefined ? String(body.teamId) : undefined,
+        teamName: body?.teamName !== undefined ? String(body.teamName) : undefined,
         tier:
           body?.tier === 'PROJECT_ADMIN' || body?.tier === 'STAGE_SPECIALIST'
             ? body.tier
@@ -1084,6 +1109,8 @@ data: ${frame}
         proposal,
         initiatorActor: attributedInitiator,
         initiatorUserId: user.userId,
+        teamId: body?.teamId ? String(body.teamId) : undefined,
+        teamName: body?.teamName ? String(body.teamName) : undefined,
         scenarioHints,
       });
       this.activeRunId = runState.runId;
@@ -1106,7 +1133,15 @@ data: ${frame}
         explicitRunId: body?.runId,
         snapshotId,
       });
-      const verdict = String(body?.verdict ?? DecisionVerdict.APPROVE) as DecisionVerdict;
+      const rawVerdict = String(body?.verdict ?? DecisionVerdict.APPROVE).trim();
+      const validVerdicts: ReadonlyArray<string> = Object.values(DecisionVerdict);
+      if (!validVerdicts.includes(rawVerdict)) {
+        throw new HttpRequestError(
+          400,
+          `无效的签核决定 verdict: ${rawVerdict}，合法值：${validVerdicts.join(', ')}`,
+        );
+      }
+      const verdict = rawVerdict as DecisionVerdict;
       const reviewerActor = String(body?.reviewerActor ?? '领域专家审核员');
       const comment = String(
         body?.comment ?? '经人工交叉核验，当前阶段 Agent 契约产出符合质量标准，准予放行',
@@ -1171,6 +1206,44 @@ data: ${frame}
       const state = this.orchestrator.buildWorkbenchDashboardState(targetRunId, actorUserId);
       this.broadcastSseStateUpdate(targetRunId);
       this.sendJson(res, 200, { ok: true, data: state });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/pm/chat') {
+      if (process.env.AUTH_DISABLED !== 'true') {
+        this.orchestrator.rbacService.assertHasPermission(
+          actorUserId,
+          SystemPermissionCode.VIEW_SHARED_WORKFLOW,
+        );
+      }
+      const targetRunId = this.resolveRequestRunId({ explicitRunId: body?.runId });
+      const message = String(body?.message ?? '').trim();
+      if (!message) {
+        this.sendJson(res, 400, { ok: false, error: '消息内容不能为空' });
+        return;
+      }
+      const chatResult = await this.orchestrator.chatWithPmCoordinator({
+        runId: targetRunId,
+        message,
+        actorUserId,
+        impersonatedByLabel: authCtx.impersonatedBy?.displayName,
+      });
+      const dashboardState = this.orchestrator.buildWorkbenchDashboardState(
+        targetRunId,
+        actorUserId,
+      );
+      if (chatResult.stateChanged) {
+        this.broadcastSseStateUpdate(targetRunId);
+      }
+      this.sendJson(res, 200, {
+        ok: true,
+        data: {
+          userMessage: chatResult.userMessage,
+          pmReply: chatResult.pmReply,
+          actionTaken: chatResult.actionTaken,
+          dashboardState,
+        },
+      });
       return;
     }
 
@@ -1349,6 +1422,109 @@ data: ${frame}
       return;
     }
 
+    if (method === 'PUT' && pathname === '/api/sandbox/file') {
+      this.enforceRateLimit('expensive', req, this.expensiveRateLimitMax);
+      if (process.env.AUTH_DISABLED !== 'true') {
+        this.orchestrator.rbacService.assertHasPermission(
+          actorUserId,
+          SystemPermissionCode.EXECUTE_SANDBOX_VERIFICATION,
+        );
+      }
+      if (typeof body?.content !== 'string') {
+        throw new HttpRequestError(400, '保存沙箱文件必须提供字符串类型的 content 字段');
+      }
+      const targetRunId = this.resolveRequestRunId({ explicitRunId: body?.runId });
+      const runState = this.orchestrator.stateEngine.getRunOrThrow(targetRunId);
+      const saved = this.orchestrator.sandboxManager.writeHumanEditedFile({
+        runId: runState.runId,
+        branchId: runState.getActiveBranchId(),
+        relativePath: String(body?.path ?? ''),
+        content: body.content,
+      });
+      const verification =
+        body?.runTests === true
+          ? this.orchestrator.sandboxManager.executeSandboxVerification({
+              runId: runState.runId,
+              branchId: runState.getActiveBranchId(),
+              requirementIds: runState.proposal.coreRequirementIds,
+              runSubprocessNodeTest: true,
+            })
+          : null;
+      const dashboardState = this.orchestrator.buildWorkbenchDashboardState(
+        targetRunId,
+        actorUserId,
+      );
+      this.broadcastSseStateUpdate(targetRunId);
+      this.sendJson(res, 200, {
+        ok: true,
+        data: {
+          saved,
+          verification,
+          dashboardState,
+        },
+      });
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/sandbox/diff') {
+      if (process.env.AUTH_DISABLED !== 'true') {
+        this.orchestrator.rbacService.assertHasPermission(
+          actorUserId,
+          SystemPermissionCode.VIEW_SHARED_WORKFLOW,
+        );
+      }
+      const targetRunId = this.resolveRequestRunId({
+        explicitRunId: urlObj.searchParams.get('runId'),
+      });
+      const runState = this.orchestrator.stateEngine.getRunOrThrow(targetRunId);
+      const activeBranchId = runState.getActiveBranchId();
+      const branches = runState.getBranches();
+      const explicitBase = urlObj.searchParams.get('baseBranchId')?.trim() || '';
+      const activeIndex = branches.indexOf(activeBranchId);
+      const inferredBase = activeIndex > 0 ? branches[activeIndex - 1] : null;
+      const diff = this.orchestrator.sandboxManager.computeBranchDiff({
+        runId: runState.runId,
+        branchId: activeBranchId,
+        compareBranchId: explicitBase || inferredBase,
+      });
+      this.sendJson(res, 200, {
+        ok: true,
+        data: {
+          diff,
+          branches,
+        },
+      });
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/sandbox/export') {
+      if (process.env.AUTH_DISABLED !== 'true') {
+        this.orchestrator.rbacService.assertHasPermission(
+          actorUserId,
+          SystemPermissionCode.VIEW_SHARED_WORKFLOW,
+        );
+      }
+      const targetRunId = this.resolveRequestRunId({
+        explicitRunId: urlObj.searchParams.get('runId'),
+      });
+      const runState = this.orchestrator.stateEngine.getRunOrThrow(targetRunId);
+      const exported = this.orchestrator.sandboxManager.exportWorkspaceZip({
+        runId: runState.runId,
+        branchId: runState.getActiveBranchId(),
+      });
+      res.writeHead(
+        200,
+        this.buildSecurityHeaders({
+          'Content-Type': 'application/zip',
+          'Content-Disposition': `attachment; filename="${exported.suggestedFilename}"`,
+          'Content-Length': String(exported.archiveBuffer.length),
+          'Cache-Control': 'no-store',
+        }),
+      );
+      res.end(exported.archiveBuffer);
+      return;
+    }
+
     if (method === 'POST' && pathname === '/api/sandbox/verify') {
       this.enforceRateLimit('expensive', req, this.expensiveRateLimitMax);
       if (process.env.AUTH_DISABLED !== 'true') {
@@ -1450,6 +1626,77 @@ data: ${frame}
       const state = this.orchestrator.buildWorkbenchDashboardState(targetRunId, actorUserId);
       this.broadcastSseStateUpdate(targetRunId);
       this.sendJson(res, 200, { ok: true, data: state });
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/admin/llm-config') {
+      if (process.env.AUTH_DISABLED !== 'true') {
+        this.orchestrator.rbacService.assertHasPermission(
+          actorUserId,
+          SystemPermissionCode.MANAGE_WORKFLOW_DSL_AND_GUARDRAILS,
+        );
+      }
+      this.sendJson(res, 200, {
+        ok: true,
+        data: { status: this.orchestrator.modelRouter.getRuntimeGatewayStatus() },
+      });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/admin/llm-config') {
+      if (process.env.AUTH_DISABLED !== 'true') {
+        this.orchestrator.rbacService.assertHasPermission(
+          actorUserId,
+          SystemPermissionCode.MANAGE_WORKFLOW_DSL_AND_GUARDRAILS,
+        );
+      }
+      const rawBaseUrl = typeof body?.baseUrl === 'string' ? body.baseUrl.trim() : undefined;
+      if (rawBaseUrl && !/^https?:\/\/.+/i.test(rawBaseUrl)) {
+        throw new HttpRequestError(400, '模型网关 Base URL 必须以 http:// 或 https:// 开头');
+      }
+      const status = this.orchestrator.modelRouter.configureRuntimeGateway({
+        liveHttpEnabled:
+          body?.liveHttpEnabled !== undefined ? Boolean(body.liveHttpEnabled) : undefined,
+        baseUrl: rawBaseUrl,
+        apiKey: typeof body?.apiKey === 'string' ? body.apiKey : undefined,
+        highReasoningModel:
+          typeof body?.highReasoningModel === 'string' ? body.highReasoningModel : undefined,
+        localModel: typeof body?.localModel === 'string' ? body.localModel : undefined,
+        supportsJsonSchema:
+          body?.supportsJsonSchema !== undefined ? Boolean(body.supportsJsonSchema) : undefined,
+        supportsResponseFormat:
+          body?.supportsResponseFormat !== undefined
+            ? Boolean(body.supportsResponseFormat)
+            : undefined,
+        temperature:
+          body?.temperature !== undefined && Number.isFinite(Number(body.temperature))
+            ? Number(body.temperature)
+            : undefined,
+      });
+      let baselineReport: unknown = null;
+      if (body?.runProbe === true) {
+        const probe = await this.orchestrator.modelRouter.runModelBaselineCheck();
+        baselineReport = probe.reports[0] ?? null;
+      }
+      this.sendJson(res, 200, { ok: true, data: { status, baselineReport } });
+      return;
+    }
+
+    const handledAssetRoute = await tryHandleFrameworkAssetRoute({
+      method,
+      pathname,
+      body: body ?? {},
+      actorUserId,
+      impersonatedByLabel: authCtx.impersonatedBy?.displayName,
+      orchestrator: this.orchestrator,
+      res,
+      sendJson: (r, status, data) => this.sendJson(r, status, data as Record<string, unknown>),
+      onRunStarted: (runId) => {
+        this.activeRunId = runId;
+      },
+      broadcastState: (runId) => this.broadcastSseStateUpdate(runId),
+    });
+    if (handledAssetRoute) {
       return;
     }
 
@@ -1588,12 +1835,40 @@ data: ${frame}
   }
 }
 
+export function loadLocalDotEnvIfPresent(cwd = process.cwd()): void {
+  const envPath = path.resolve(cwd, '.env');
+  if (!fs.existsSync(envPath)) {
+    return;
+  }
+  const lines = fs.readFileSync(envPath, 'utf-8').split(/\r?\n/);
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('#')) {
+      continue;
+    }
+    const eqIndex = trimmed.indexOf('=');
+    if (eqIndex <= 0) {
+      continue;
+    }
+    const key = trimmed.slice(0, eqIndex).trim();
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || process.env[key] !== undefined) {
+      continue;
+    }
+    let val = trimmed.slice(eqIndex + 1).trim();
+    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+      val = val.slice(1, -1);
+    }
+    process.env[key] = val;
+  }
+}
+
 // 仅当被 node 直接执行时启动服务器；在 Windows 上 process.argv[1] 为反斜杠路径，
 // 必须经 pathToFileURL 归一化后才能与 import.meta.url 严格比较
 const invokedDirectly =
   process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
 
 if (invokedDirectly) {
+  loadLocalDotEnvIfPresent();
   const port = Number(process.env.PORT ?? 4300);
   const server = new WorkbenchHttpServer(port);
   server.start();

@@ -10,6 +10,7 @@ import * as crypto from 'node:crypto';
 import type { AgentRole, WorkflowStageId } from '../../domain/enums.ts';
 import {
   EnterpriseUserAccount,
+  resolveTeamMeta,
   type SpecialistDomain,
   type SystemPermissionCode,
   type UserHierarchyTier,
@@ -31,6 +32,8 @@ export interface AuthUserView {
   displayName: string;
   jobTitle: string;
   department: string;
+  teamId: string;
+  teamName: string;
   tier: string;
   specialistDomain: string;
   counterpartAgentRole: string;
@@ -133,11 +136,14 @@ export class SessionService {
       user.tier,
       user.specialistDomain,
     );
+    const team = resolveTeamMeta(user.teamId, user.teamName);
     const account = new EnterpriseUserAccount({
       userId: user.userId,
       displayName: user.displayName,
       jobTitle: user.jobTitle,
       department: user.department,
+      teamId: team.teamId,
+      teamName: team.teamName,
       tier: user.tier as UserHierarchyTier,
       specialistDomain: user.specialistDomain as SpecialistDomain,
       counterpartAgentRole: user.counterpartAgentRole as AgentRole,
@@ -187,6 +193,8 @@ export class SessionService {
         displayName: string;
         jobTitle: string;
         department: string;
+        teamId: string;
+        teamName: string;
         tier: 'PROJECT_ADMIN' | 'STAGE_SPECIALIST';
         specialistDomain: string;
         counterpartAgentRole: string;
@@ -199,6 +207,8 @@ export class SessionService {
           displayName: '王总管',
           jobTitle: '研发体系最高管理员 / PMO 总监',
           department: '企业研发效能与架构治理委员会',
+          teamId: 'team-core-platform',
+          teamName: '核心产品与协同研发 Team',
           tier: 'PROJECT_ADMIN',
           specialistDomain: 'GLOBAL_ADMINISTRATION',
           counterpartAgentRole: 'SUPERVISOR_AGENT',
@@ -219,6 +229,8 @@ export class SessionService {
           displayName: '陈工 (PM)',
           jobTitle: '资深产品经理',
           department: 'B端核心业务产品部',
+          teamId: 'team-core-platform',
+          teamName: '核心产品与协同研发 Team',
           tier: 'STAGE_SPECIALIST',
           specialistDomain: 'PRODUCT_MANAGEMENT',
           counterpartAgentRole: 'PM_AGENT',
@@ -231,6 +243,8 @@ export class SessionService {
           displayName: '林工 (PD/UX)',
           jobTitle: '主任体验与交互设计师',
           department: '企业级设计系统中心 (UED)',
+          teamId: 'team-core-platform',
+          teamName: '核心产品与协同研发 Team',
           tier: 'STAGE_SPECIALIST',
           specialistDomain: 'PRODUCT_DESIGN_UX',
           counterpartAgentRole: 'PD_AGENT',
@@ -243,6 +257,8 @@ export class SessionService {
           displayName: '赵工 (Tech Lead)',
           jobTitle: '首席系统架构师',
           department: '平台架构与数据安全委员会',
+          teamId: 'team-core-platform',
+          teamName: '核心产品与协同研发 Team',
           tier: 'STAGE_SPECIALIST',
           specialistDomain: 'SYSTEM_ARCHITECTURE',
           counterpartAgentRole: 'TECH_LEAD_AGENT',
@@ -255,6 +271,8 @@ export class SessionService {
           displayName: '刘工 (Engineer)',
           jobTitle: '高级核心研发工程师',
           department: '核心业务研发工程部',
+          teamId: 'team-core-platform',
+          teamName: '核心产品与协同研发 Team',
           tier: 'STAGE_SPECIALIST',
           specialistDomain: 'SOFTWARE_ENGINEERING',
           counterpartAgentRole: 'ENGINEER_AGENT',
@@ -267,6 +285,8 @@ export class SessionService {
           displayName: '孙工 (QA)',
           jobTitle: '质量保证与自动化测试负责人',
           department: '质量工程与发布保障部',
+          teamId: 'team-core-platform',
+          teamName: '核心产品与协同研发 Team',
           tier: 'STAGE_SPECIALIST',
           specialistDomain: 'QUALITY_ASSURANCE',
           counterpartAgentRole: 'QA_AGENT',
@@ -279,11 +299,41 @@ export class SessionService {
           displayName: '周工 (DA)',
           jobTitle: '资深数据分析师',
           department: '商业智能与数据科学部 (BI)',
+          teamId: 'team-core-platform',
+          teamName: '核心产品与协同研发 Team',
           tier: 'STAGE_SPECIALIST',
           specialistDomain: 'DATA_ANALYTICS',
           counterpartAgentRole: 'DA_AGENT',
           avatarBadge: '📊 DA',
           ownedStageIds: ['STAGE_5_DA'],
+        },
+        {
+          userId: 'user-fin-pm-01',
+          username: 'fin_pm',
+          displayName: '林敏 (金融PM)',
+          jobTitle: '清分产品经理',
+          department: '金融清分产品部',
+          teamId: 'team-fintech',
+          teamName: '金融清分与结算 Team',
+          tier: 'STAGE_SPECIALIST',
+          specialistDomain: 'PRODUCT_MANAGEMENT',
+          counterpartAgentRole: 'PM_AGENT',
+          avatarBadge: '💳 FIN-PM',
+          ownedStageIds: ['STAGE_0_INITIATION', 'STAGE_1_PM', 'STAGE_2_PD'],
+        },
+        {
+          userId: 'user-fin-eng-01',
+          username: 'fin_eng',
+          displayName: '周航 (金融研发)',
+          jobTitle: '结算研发工程师',
+          department: '金融结算工程部',
+          teamId: 'team-fintech',
+          teamName: '金融清分与结算 Team',
+          tier: 'STAGE_SPECIALIST',
+          specialistDomain: 'SOFTWARE_ENGINEERING',
+          counterpartAgentRole: 'ENGINEER_AGENT',
+          avatarBadge: '🏦 FIN-ENG',
+          ownedStageIds: ['STAGE_3B_ENGINEER'],
         },
       ];
       this.users = seedDefs.map((def): AuthUserRecord => ({
@@ -308,12 +358,15 @@ export class SessionService {
   }
 
   private toView(user: AuthUserRecord): AuthUserView {
+    const team = resolveTeamMeta(user.teamId, user.teamName);
     return {
       userId: user.userId,
       username: user.username,
       displayName: user.displayName,
       jobTitle: user.jobTitle,
       department: user.department,
+      teamId: team.teamId,
+      teamName: team.teamName,
       tier: user.tier,
       specialistDomain: user.specialistDomain,
       counterpartAgentRole: user.counterpartAgentRole,
@@ -556,6 +609,8 @@ export class SessionService {
       displayName: string;
       jobTitle?: string;
       department?: string;
+      teamId?: string;
+      teamName?: string;
       tier: string;
       specialistDomain: string;
       counterpartAgentRole: string;
@@ -573,12 +628,15 @@ export class SessionService {
       return { ok: false, reason: '用户名已存在' };
     }
     const tempPassword = input.tempPassword ?? crypto.randomBytes(6).toString('base64url');
+    const team = resolveTeamMeta(input.teamId, input.teamName);
     const newUser: AuthUserRecord = {
       userId: `usr_${Date.now().toString(36)}`,
       username: normalized,
       displayName: input.displayName,
       jobTitle: input.jobTitle ?? '团队成员',
       department: input.department ?? '',
+      teamId: team.teamId,
+      teamName: team.teamName,
       tier: input.tier === 'PROJECT_ADMIN' ? 'PROJECT_ADMIN' : 'STAGE_SPECIALIST',
       specialistDomain: input.specialistDomain,
       counterpartAgentRole: input.counterpartAgentRole,
@@ -603,6 +661,8 @@ export class SessionService {
       displayName?: string;
       jobTitle?: string;
       department?: string;
+      teamId?: string;
+      teamName?: string;
       tier?: 'PROJECT_ADMIN' | 'STAGE_SPECIALIST';
       ownedStageIds?: string[];
       status?: 'ACTIVE' | 'DISABLED';
@@ -640,6 +700,11 @@ export class SessionService {
     }
     if (patch.department !== undefined) {
       target.department = patch.department;
+    }
+    if (patch.teamId !== undefined || patch.teamName !== undefined) {
+      const team = resolveTeamMeta(patch.teamId ?? target.teamId, patch.teamName);
+      target.teamId = team.teamId;
+      target.teamName = team.teamName;
     }
     if (patch.tier !== undefined) {
       target.tier = patch.tier === 'PROJECT_ADMIN' ? 'PROJECT_ADMIN' : 'STAGE_SPECIALIST';

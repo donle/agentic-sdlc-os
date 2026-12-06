@@ -19,6 +19,8 @@ export interface AuthUserRecord {
   displayName: string;
   jobTitle: string;
   department: string;
+  teamId?: string;
+  teamName?: string;
   tier: 'PROJECT_ADMIN' | 'STAGE_SPECIALIST';
   specialistDomain: string;
   counterpartAgentRole: string;

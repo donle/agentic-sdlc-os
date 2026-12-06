@@ -14,6 +14,7 @@ import * as path from 'node:path';
 import { RealGitWorktree } from './RealGitWorktree.ts';
 import { TestResultParser, type ParsedSuite } from './TestResultParser.ts';
 import { DockerTestRuntime } from './DockerTestRuntime.ts';
+import { buildZipArchive, type ZipArchiveEntry } from './ZipArchiveBuilder.ts';
 
 export interface SandboxGeneratedFileMeta {
   readonly filePath: string;
@@ -23,6 +24,31 @@ export interface SandboxGeneratedFileMeta {
   readonly linesChanged: number;
   readonly sizeBytes: number;
   readonly previewSnippet: string;
+}
+
+export interface SandboxDiffFileEntry {
+  readonly filePath: string;
+  readonly status: 'added' | 'modified' | 'deleted';
+  readonly addedLines: number;
+  readonly removedLines: number;
+  readonly patch: string;
+}
+
+export interface SandboxBranchDiffResult {
+  readonly runId: string;
+  readonly branchId: string;
+  readonly compareBranchId: string | null;
+  readonly totalFilesChanged: number;
+  readonly totalAddedLines: number;
+  readonly totalRemovedLines: number;
+  readonly files: ReadonlyArray<SandboxDiffFileEntry>;
+}
+
+export interface SandboxZipExportResult {
+  readonly archiveBuffer: Buffer;
+  readonly fileCount: number;
+  readonly totalUncompressedBytes: number;
+  readonly suggestedFilename: string;
 }
 
 export interface SandboxProvisionResult {
@@ -92,6 +118,10 @@ export class GitWorktreeSandboxManager {
   }
 
   public getSandboxRootDir(): string {
+    return this.sandboxRootDir;
+  }
+
+  public getRootDir(): string {
     return this.sandboxRootDir;
   }
 
@@ -493,7 +523,12 @@ export class GitWorktreeSandboxManager {
     for (const testFile of this.collectFilesMatching(
       path.join(workspacePath, 'tests'),
       (name) =>
-        name.endsWith('.spec.ts') || name.endsWith('.spec.js') || name.endsWith('.spec.mjs'),
+        name.endsWith('.spec.ts') ||
+        name.endsWith('.spec.js') ||
+        name.endsWith('.spec.mjs') ||
+        name.endsWith('.test.ts') ||
+        name.endsWith('.test.js') ||
+        name.endsWith('.test.mjs'),
     )) {
       discoveredTestFiles.add(testFile);
     }
@@ -612,6 +647,15 @@ export class GitWorktreeSandboxManager {
   }
 
   /**
+   * 同步记录外部插件（如 plugin_coding_harness）触发的沙箱测试摘要，供前端代码沙箱视图即时展示
+   */
+  public recordExternalExecutionLog(runId: string, branchId: string, log: string): void {
+    if (log.trim().length > 0) {
+      this.latestExecutionLogs.set(`${runId}::${branchId}`, log);
+    }
+  }
+
+  /**
    * 汇总指定运行实例与分支的沙箱文件列表与最新测试输出，供前端管控台实时展示
    */
   public getWorkspaceSummary(
@@ -667,6 +711,281 @@ export class GitWorktreeSandboxManager {
       worktreePath: workspacePath,
       generatedFiles: collectedFiles,
       latestTestCommandOutput: this.latestExecutionLogs.get(`${runId}::${branchId}`) ?? '',
+    };
+  }
+
+  /**
+   * 返工/回退分叉新分支时继承上一分支已有沙箱源码（跳过 .git / node_modules），避免重复从零重头写。
+   */
+  public copyWorkspaceFiles(runId: string, fromBranchId: string, toBranchId: string): number {
+    if (!fromBranchId || !toBranchId || fromBranchId === toBranchId) {
+      return 0;
+    }
+    const srcRoot = this.resolveWorkspacePath(runId, fromBranchId);
+    const dstRoot = this.resolveWorkspacePath(runId, toBranchId);
+    if (!fs.existsSync(srcRoot)) {
+      return 0;
+    }
+
+    let copied = 0;
+    const walkCopy = (dir: string): void => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.name === '.git' || entry.name === 'node_modules') {
+          continue;
+        }
+        const srcFull = path.join(dir, entry.name);
+        const rel = path.relative(srcRoot, srcFull);
+        const dstFull = path.join(dstRoot, rel);
+        if (entry.isDirectory()) {
+          fs.mkdirSync(dstFull, { recursive: true });
+          walkCopy(srcFull);
+        } else if (entry.isFile()) {
+          fs.mkdirSync(path.dirname(dstFull), { recursive: true });
+          fs.copyFileSync(srcFull, dstFull);
+          copied += 1;
+        }
+      }
+    };
+
+    walkCopy(srcRoot);
+    return copied;
+  }
+
+  private resolveSafeWorkspaceTarget(
+    workspacePath: string,
+    relativePath: string,
+  ): { normalizedPath: string; targetFull: string } {
+    const cleaned = String(relativePath ?? '')
+      .replace(/\\/g, '/')
+      .trim()
+      .replace(/^\/+/, '');
+    if (!cleaned || cleaned.includes('\0')) {
+      throw new Error(`非法沙箱文件路径: ${relativePath}`);
+    }
+    const workspacePrefix = workspacePath.endsWith(path.sep)
+      ? workspacePath
+      : workspacePath + path.sep;
+    const targetFull = path.resolve(workspacePath, cleaned);
+    if (!targetFull.startsWith(workspacePrefix)) {
+      throw new Error(`路径越界被拒绝: ${relativePath}`);
+    }
+    const rel = path.relative(workspacePath, targetFull).replace(/\\/g, '/');
+    const segments = rel.split('/');
+    if (segments.some((s) => s === '.git' || s === 'node_modules' || s === '..')) {
+      throw new Error(`禁止读写受保护目录: ${rel}`);
+    }
+    return { normalizedPath: rel, targetFull };
+  }
+
+  private collectWorkspaceTextFiles(workspacePath: string): Map<string, string> {
+    const files = new Map<string, string>();
+    const walk = (dir: string): void => {
+      if (!fs.existsSync(dir)) {
+        return;
+      }
+      const entries = fs
+        .readdirSync(dir, { withFileTypes: true })
+        .sort((a, b) => a.name.localeCompare(b.name));
+      for (const entry of entries) {
+        if (entry.name === '.git' || entry.name === 'node_modules') {
+          continue;
+        }
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          walk(full);
+        } else if (entry.isFile()) {
+          const rel = path.relative(workspacePath, full).replace(/\\/g, '/');
+          const raw = fs.readFileSync(full);
+          if (raw.includes(0)) {
+            files.set(rel, `[binary ${raw.length} bytes]`);
+          } else {
+            files.set(rel, raw.toString('utf8'));
+          }
+        }
+      }
+    };
+    walk(workspacePath);
+    return files;
+  }
+
+  /**
+   * 人工在工作台代码/原型编辑器中直接保存修改，支持在原分支继续跑测与验收。
+   */
+  public writeHumanEditedFile(params: {
+    runId: string;
+    branchId: string;
+    relativePath: string;
+    content: string;
+  }): { relativePath: string; sizeBytes: number; lineCount: number } {
+    const workspacePath = this.resolveWorkspacePath(params.runId, params.branchId);
+    const { normalizedPath, targetFull } = this.resolveSafeWorkspaceTarget(
+      workspacePath,
+      params.relativePath,
+    );
+    const byteLength = Buffer.byteLength(params.content, 'utf8');
+    if (byteLength > 2 * 1024 * 1024) {
+      throw new Error(`单文件编辑体积超出 2MB 上限 (${normalizedPath})`);
+    }
+    fs.mkdirSync(path.dirname(targetFull), { recursive: true });
+    fs.writeFileSync(targetFull, params.content, 'utf8');
+    return {
+      relativePath: normalizedPath,
+      sizeBytes: byteLength,
+      lineCount: params.content.split('\n').length,
+    };
+  }
+
+  /**
+   * 计算当前分支工作区相对基准分支（或初始空目录）的文件变更 Diff。
+   */
+  public computeBranchDiff(params: {
+    runId: string;
+    branchId: string;
+    compareBranchId?: string | null;
+  }): SandboxBranchDiffResult {
+    const currentRoot = this.resolveWorkspacePath(params.runId, params.branchId);
+    const currentFiles = this.collectWorkspaceTextFiles(currentRoot);
+    const effectiveCompareId =
+      params.compareBranchId && params.compareBranchId !== params.branchId
+        ? params.compareBranchId
+        : null;
+    const baseFiles = effectiveCompareId
+      ? this.collectWorkspaceTextFiles(this.resolveWorkspacePath(params.runId, effectiveCompareId))
+      : new Map<string, string>();
+
+    const allPaths = Array.from(new Set([...baseFiles.keys(), ...currentFiles.keys()])).sort();
+    const diffEntries: SandboxDiffFileEntry[] = [];
+    let totalAddedLines = 0;
+    let totalRemovedLines = 0;
+
+    for (const filePath of allPaths) {
+      const before = baseFiles.get(filePath);
+      const after = currentFiles.get(filePath);
+      if (before === undefined && after !== undefined) {
+        const afterLines = after.split('\n');
+        const previewLines = afterLines.slice(0, 120).map((line) => `+${line}`);
+        if (afterLines.length > 120) {
+          previewLines.push(`... (+${afterLines.length - 120} more lines)`);
+        }
+        totalAddedLines += afterLines.length;
+        diffEntries.push({
+          filePath,
+          status: 'added',
+          addedLines: afterLines.length,
+          removedLines: 0,
+          patch: [`--- /dev/null`, `+++ b/${filePath}`, ...previewLines].join('\n'),
+        });
+      } else if (before !== undefined && after === undefined) {
+        const beforeLines = before.split('\n');
+        const previewLines = beforeLines.slice(0, 120).map((line) => `-${line}`);
+        if (beforeLines.length > 120) {
+          previewLines.push(`... (-${beforeLines.length - 120} more lines)`);
+        }
+        totalRemovedLines += beforeLines.length;
+        diffEntries.push({
+          filePath,
+          status: 'deleted',
+          addedLines: 0,
+          removedLines: beforeLines.length,
+          patch: [`--- a/${filePath}`, `+++ /dev/null`, ...previewLines].join('\n'),
+        });
+      } else if (before !== undefined && after !== undefined && before !== after) {
+        const beforeLines = before.split('\n');
+        const afterLines = after.split('\n');
+        const hunkLines: string[] = [];
+        let added = 0;
+        let removed = 0;
+        const maxLen = Math.max(beforeLines.length, afterLines.length);
+        for (let i = 0; i < maxLen; i += 1) {
+          const bLine = beforeLines[i];
+          const aLine = afterLines[i];
+          if (bLine === aLine) {
+            if (hunkLines.length > 0 && hunkLines.length < 140) {
+              hunkLines.push(` ${bLine ?? ''}`);
+            }
+          } else {
+            if (bLine !== undefined) {
+              removed += 1;
+              if (hunkLines.length < 140) {
+                hunkLines.push(`-${bLine}`);
+              }
+            }
+            if (aLine !== undefined) {
+              added += 1;
+              if (hunkLines.length < 140) {
+                hunkLines.push(`+${aLine}`);
+              }
+            }
+          }
+        }
+        if (added > 0 || removed > 0) {
+          totalAddedLines += added;
+          totalRemovedLines += removed;
+          diffEntries.push({
+            filePath,
+            status: 'modified',
+            addedLines: added,
+            removedLines: removed,
+            patch: [`--- a/${filePath}`, `+++ b/${filePath}`, ...hunkLines].join('\n'),
+          });
+        }
+      }
+    }
+
+    return {
+      runId: params.runId,
+      branchId: params.branchId,
+      compareBranchId: effectiveCompareId,
+      totalFilesChanged: diffEntries.length,
+      totalAddedLines,
+      totalRemovedLines,
+      files: diffEntries,
+    };
+  }
+
+  /**
+   * 将当前分支整个工作区目录打包为标准 ZIP 下载包（排除 .git 与 node_modules）。
+   */
+  public exportWorkspaceZip(params: { runId: string; branchId: string }): SandboxZipExportResult {
+    const workspacePath = this.resolveWorkspacePath(params.runId, params.branchId);
+    const entries: ZipArchiveEntry[] = [];
+    let totalUncompressedBytes = 0;
+
+    const walkZip = (dir: string): void => {
+      if (!fs.existsSync(dir)) {
+        return;
+      }
+      const list = fs
+        .readdirSync(dir, { withFileTypes: true })
+        .sort((a, b) => a.name.localeCompare(b.name));
+      for (const entry of list) {
+        if (entry.name === '.git' || entry.name === 'node_modules') {
+          continue;
+        }
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          walkZip(full);
+        } else if (entry.isFile()) {
+          const stat = fs.statSync(full);
+          const buf = fs.readFileSync(full);
+          totalUncompressedBytes += buf.length;
+          entries.push({
+            filePath: path.relative(workspacePath, full).replace(/\\/g, '/'),
+            content: buf,
+            modifiedAt: stat.mtime,
+          });
+        }
+      }
+    };
+
+    walkZip(workspacePath);
+    const safeRun = params.runId.replace(/[^a-zA-Z0-9_-]+/g, '-');
+    const safeBranch = params.branchId.replace(/[^a-zA-Z0-9_-]+/g, '-');
+    return {
+      archiveBuffer: buildZipArchive(entries),
+      fileCount: entries.length,
+      totalUncompressedBytes,
+      suggestedFilename: `${safeRun}-${safeBranch}-workspace.zip`,
     };
   }
 }
