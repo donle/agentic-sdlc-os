@@ -10,12 +10,20 @@ import {
   type ArtifactKeyDecision,
   CodeImplementationArtifactContract,
   DataAnalysisArtifactContract,
+  DynamicJsonArtifactContract,
   PrdArtifactContract,
   QaVerificationArtifactContract,
   TechSpecArtifactContract,
   UiDesignArtifactContract,
 } from '../../domain/contracts.ts';
 import { AgentRole, BusinessRiskLevel, WorkflowStageId } from '../../domain/enums.ts';
+
+export interface ArtifactParseOptions {
+  readonly allowDynamic?: boolean;
+  readonly producerRole?: string;
+  readonly outputSchema?: Record<string, unknown>;
+  readonly contractType?: string;
+}
 
 export interface ArtifactParseResult {
   readonly ok: boolean;
@@ -72,7 +80,11 @@ export class ArtifactContractFactory {
    * 按阶段把 LLM/持久化的原始 JSON 映射为强类型契约。
    * 缺失的必填数组按空数组处理（由契约校验产生违规 → 触发自愈重试）。
    */
-  public static parse(stageId: WorkflowStageId, raw: Record<string, unknown>): ArtifactParseResult {
+  public static parse(
+    stageId: WorkflowStageId | string,
+    raw: Record<string, unknown>,
+    options?: ArtifactParseOptions,
+  ): ArtifactParseResult {
     const coreIds = asStringArray(raw.coreRequirementIds);
     const summary = String(raw.summary ?? '');
     const producer = AgentRole.SUPERVISOR; // 以 stageId 为准，producerRole 由各契约类常量决定
@@ -194,8 +206,61 @@ export class ArtifactContractFactory {
           });
           return { ok: true, artifact, violations: [] };
         }
-        default:
-          return { ok: false, violations: [`未知阶段 ${String(stageId)}，无法反序列化产物`] };
+        default: {
+          const isExplicitDynamic =
+            options?.allowDynamic === true || raw.contractType === 'DYNAMIC_JSON_ARTIFACT_CONTRACT';
+          if (!isExplicitDynamic) {
+            return { ok: false, violations: [`未知阶段 ${String(stageId)}，无法反序列化产物`] };
+          }
+          const rawPayload =
+            raw.payload && typeof raw.payload === 'object' && !Array.isArray(raw.payload)
+              ? (raw.payload as Record<string, unknown>)
+              : Object.fromEntries(
+                  Object.entries(raw).filter(
+                    ([k]) =>
+                      ![
+                        'summary',
+                        'coreRequirementIds',
+                        'contractType',
+                        'stageId',
+                        'producerRole',
+                        'schemaVersion',
+                        'agentRationale',
+                        'keyDecisions',
+                        'riskFlags',
+                        'declaredRiskLevel',
+                        'challengeNote',
+                        'passed',
+                        '__intent',
+                      ].includes(k),
+                  ),
+                );
+          const artifact = new DynamicJsonArtifactContract({
+            stageId: String(stageId),
+            producerRole: options?.producerRole ?? String(raw.producerRole ?? producer),
+            contractType:
+              options?.contractType ??
+              (typeof raw.contractType === 'string' && raw.contractType.trim()
+                ? raw.contractType.trim()
+                : 'DYNAMIC_JSON_ARTIFACT_CONTRACT'),
+            summary,
+            coreRequirementIds: coreIds,
+            payload: rawPayload,
+            riskFlags: asStringArray(raw.riskFlags),
+            declaredRiskLevel:
+              raw.declaredRiskLevel !== undefined
+                ? riskLevel(raw.declaredRiskLevel)
+                : BusinessRiskLevel.LOW,
+            challengeNote:
+              raw.challengeNote === null || raw.challengeNote === undefined
+                ? null
+                : String(raw.challengeNote),
+            passed: raw.passed === undefined ? true : asBoolean(raw.passed),
+            outputSchema: options?.outputSchema,
+            ...rationaleMeta,
+          });
+          return { ok: true, artifact, violations: [] };
+        }
       }
     } catch (err) {
       void producer;

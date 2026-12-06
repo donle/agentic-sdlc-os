@@ -5,7 +5,10 @@
  * 只保留对当前阶段有决策价值的字段，丢弃冗余描述。
  */
 
-import type { IDomainArtifactContract } from '../../domain/contracts.ts';
+import {
+  DynamicJsonArtifactContract,
+  type IDomainArtifactContract,
+} from '../../domain/contracts.ts';
 import { WorkflowStageId } from '../../domain/enums.ts';
 
 export interface UpstreamDigest {
@@ -18,10 +21,57 @@ export interface UpstreamDigest {
   readonly tokenEstimate: number;
 }
 
+function extractDynamicKeyFields(
+  artifact: IDomainArtifactContract,
+  digestFields?: ReadonlyArray<string>,
+): Record<string, unknown> {
+  const source: Record<string, unknown> =
+    artifact instanceof DynamicJsonArtifactContract
+      ? {
+          ...artifact.payload,
+          riskFlags: artifact.riskFlags,
+          declaredRiskLevel: artifact.declaredRiskLevel,
+          challengeNote: artifact.challengeNote,
+          passed: artifact.passed,
+        }
+      : (artifact as unknown as Record<string, unknown>);
+
+  const picked: Record<string, unknown> = {};
+  if (digestFields && digestFields.length > 0) {
+    for (const field of digestFields) {
+      if (source[field] !== undefined) {
+        picked[field] = source[field];
+      }
+    }
+    return picked;
+  }
+  const entries = Object.entries(source).filter(
+    ([k]) =>
+      ![
+        'summary',
+        'coreRequirementIds',
+        'contractType',
+        'stageId',
+        'producerRole',
+        'schemaVersion',
+        'payload',
+      ].includes(k),
+  );
+  for (const [k, v] of entries.slice(0, 6)) {
+    if (Array.isArray(v)) {
+      picked[k] = v.slice(0, 5);
+    } else if (typeof v === 'string') {
+      picked[k] = v.slice(0, 160);
+    } else {
+      picked[k] = v;
+    }
+  }
+  return picked;
+}
+
 /** 每个 stage 关心的上游产物关键字段（其余省略） */
-const KEY_FIELD_EXTRACTORS: Record<
-  WorkflowStageId,
-  (details: Record<string, unknown>) => Record<string, unknown>
+const KEY_FIELD_EXTRACTORS: Partial<
+  Record<string, (details: Record<string, unknown>) => Record<string, unknown>>
 > = {
   STAGE_0_INITIATION: (d) => ({
     requirementCount: Object.keys(
@@ -80,13 +130,20 @@ export class UpstreamCompressor {
    * 不注入完整 JSON（省 Token 核心改进）。
    */
   public compress(
-    artifacts: ReadonlyArray<{ stageId: WorkflowStageId; artifact: IDomainArtifactContract }>,
+    artifacts: ReadonlyArray<{
+      stageId: WorkflowStageId;
+      artifact: IDomainArtifactContract;
+      digestFields?: ReadonlyArray<string>;
+    }>,
     maxTokensPerItem = 300,
   ): ReadonlyArray<UpstreamDigest> {
-    return artifacts.map(({ stageId, artifact }) => {
+    return artifacts.map(({ stageId, artifact, digestFields }) => {
       const extractor = KEY_FIELD_EXTRACTORS[stageId];
-      // 各 *ArtifactContract 为扁平强类型结构，关键字段直接在产物对象上（提案亦然）
-      const keyFields = extractor ? extractor(artifact as unknown as Record<string, unknown>) : {};
+      // 内置阶段走强类型提取；自定义节点/动态契约走配置化 digestFields 或通用裁剪提取
+      const keyFields =
+        !digestFields?.length && extractor && !(artifact instanceof DynamicJsonArtifactContract)
+          ? extractor(artifact as unknown as Record<string, unknown>)
+          : extractDynamicKeyFields(artifact, digestFields);
 
       const digestText = JSON.stringify({
         summary: artifact.summary.slice(0, 100),

@@ -62,6 +62,7 @@ export class ToolCallLoopGuard {
     scopeKey: string,
     toolName: string,
     args: unknown,
+    options?: { readonly skipDedup?: boolean },
   ):
     | { readonly allowed: true; readonly deduplicated: false }
     | { readonly allowed: false; readonly deduplicated: true; readonly cachedResult: string }
@@ -72,10 +73,12 @@ export class ToolCallLoopGuard {
       } {
     this.totalCalls += 1;
     const signature = `${scopeKey}::${toolName}::${stableSerializeArgs(args)}`;
-    const cached = this.dedupResults.get(signature);
-    if (cached !== undefined) {
-      this.deduplicatedCalls += 1;
-      return { allowed: false, deduplicated: true, cachedResult: cached };
+    if (!options?.skipDedup) {
+      const cached = this.dedupResults.get(signature);
+      if (cached !== undefined) {
+        this.deduplicatedCalls += 1;
+        return { allowed: false, deduplicated: true, cachedResult: cached };
+      }
     }
     const currentCount = this.stageCallCounts.get(scopeKey) ?? 0;
     if (currentCount >= this.maxCallsPerStage) {
@@ -91,6 +94,7 @@ export class ToolCallLoopGuard {
     toolName: string,
     args: unknown,
     rawOutput: string,
+    options?: { readonly skipDedup?: boolean },
   ): { readonly content: string; readonly truncated: boolean } {
     const signature = `${scopeKey}::${toolName}::${stableSerializeArgs(args)}`;
     let content = rawOutput;
@@ -100,8 +104,22 @@ export class ToolCallLoopGuard {
       truncated = true;
       this.truncatedResults += 1;
     }
-    this.dedupResults.set(signature, content);
+    if (!options?.skipDedup) {
+      this.dedupResults.set(signature, content);
+    }
     return { content, truncated };
+  }
+
+  /**
+   * 写入/修改操作完成后清理同一作用域下的只读/测试结果缓存（保留累计调用计数）。
+   */
+  public invalidateCachedResultsForScope(scopeKey: string): void {
+    const prefix = `${scopeKey}::`;
+    for (const key of this.dedupResults.keys()) {
+      if (key.startsWith(prefix)) {
+        this.dedupResults.delete(key);
+      }
+    }
   }
 
   public getStats(): ToolLoopGuardStats {

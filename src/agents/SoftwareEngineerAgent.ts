@@ -208,8 +208,13 @@ export class SoftwareEngineerAgent extends AbstractWorkerAgent<CodeImplementatio
     const realPassed =
       selfVerification.failedTestCases === 0 && selfVerification.securityIssuesFound === 0;
     if (!realPassed && candidate.selfTestPassed) {
+      const logTail = selfVerification.executionLog.trim().slice(-900);
+      const secHint =
+        selfVerification.securityFindings.length > 0
+          ? `；安全发现：${selfVerification.securityFindings.slice(0, 3).join('; ')}`
+          : '';
       return [
-        `Engineer 沙箱真实自测未通过（失败用例 ${selfVerification.failedTestCases} 条，安全漏洞 ${selfVerification.securityIssuesFound} 个），selfTestPassed 严禁谎报为 true`,
+        `Engineer 沙箱真实自测未通过（失败用例 ${selfVerification.failedTestCases} 条，安全漏洞 ${selfVerification.securityIssuesFound} 个${secHint}），selfTestPassed 严禁谎报为 true${logTail ? `\n[真实测试日志摘要]\n${logTail}` : ''}`,
       ];
     }
     return [];

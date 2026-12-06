@@ -208,7 +208,7 @@ export const STAGE_PROMPT_SPECS: Partial<Record<WorkflowStageId, StagePromptSpec
 
 你是 Engineer Agent（AI 研发工程师）。`,
     taskInstruction:
-      '严格依据上游技术契约与沙箱文件列表产出代码实现计划：绑定独立 Git Worktree 分支，列出每个修改文件，并确认沙箱自测结果。若需新增/修改真实源码或单测（含响应 QA 修复或 humanDirective），可输出可选字段 filePatches: [{ filePath, content }]，系统将在核验通过前先将其写入沙箱 Worktree 并重跑 node:test 与安全扫描。',
+      '严格依据上游技术契约与沙箱文件列表产出代码实现计划：绑定独立 Git Worktree 分支，列出每个修改文件，并确认沙箱自测结果。若需新增/修改真实源码或单测（含响应 QA 修复或 humanDirective），可输出可选字段 filePatches: [{ filePath, content }]，系统将在核验通过前先将其写入沙箱 Worktree 并重跑 node:test 与安全扫描；若覆盖了既有的 src/modules/<req>/<Class>DomainService.ts，请保持导出类与 executeBusinessRule({ actorId, payload }) 接口兼容或同步更新对应的 tests/<req>.sandbox.spec.ts，确保测试真实通过。',
     jsonSchemaHint: `输出 JSON 字段：
 {
   "summary": string,

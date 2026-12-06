@@ -22,7 +22,7 @@ import {
   WorkflowStageId,
 } from '../domain/enums.ts';
 import type { ScenarioHints } from '../domain/scenario.ts';
-import { ScopeDiffReport } from '../domain/models.ts';
+import { type AgentDialogueTurn, ScopeDiffReport } from '../domain/models.ts';
 import { WorkflowDomainEvent, WorkflowEventBus } from '../patterns/EventBus.ts';
 import { FalseConsensusGuard } from '../patterns/FalseConsensusGuard.ts';
 import { ModelRouterGateway } from '../patterns/ModelRouterGateway.ts';
@@ -148,6 +148,7 @@ export class AgentExecutionOutcome<T extends IDomainArtifactContract = IDomainAr
   public readonly usedFallbackTemplate: boolean;
   public readonly scopeDiffReport: ScopeDiffReport;
   public readonly recognizedIntent: RecognizedStageIntent;
+  public readonly dialogueTurns: ReadonlyArray<AgentDialogueTurn>;
 
   public constructor(params: {
     artifact: T;
@@ -161,6 +162,7 @@ export class AgentExecutionOutcome<T extends IDomainArtifactContract = IDomainAr
     usedFallbackTemplate: boolean;
     scopeDiffReport: ScopeDiffReport;
     recognizedIntent: RecognizedStageIntent;
+    dialogueTurns?: ReadonlyArray<AgentDialogueTurn>;
   }) {
     this.artifact = params.artifact;
     this.modelUsed = params.modelUsed;
@@ -173,6 +175,7 @@ export class AgentExecutionOutcome<T extends IDomainArtifactContract = IDomainAr
     this.usedFallbackTemplate = params.usedFallbackTemplate;
     this.scopeDiffReport = params.scopeDiffReport;
     this.recognizedIntent = params.recognizedIntent;
+    this.dialogueTurns = params.dialogueTurns ? [...params.dialogueTurns] : [];
   }
 }
 
@@ -291,6 +294,41 @@ export abstract class AbstractWorkerAgent<
   ): Promise<AgentExecutionOutcome<TArtifact>> {
     const endpoint = this.modelRouter.resolveEndpoint(this.modelTier);
     const promptSpecHash = computePromptSpecHash(this.stageId);
+    const dialogueTurns: AgentDialogueTurn[] = [];
+    const reqEntries = Object.entries(context.proposal.requirementDescriptions ?? {});
+    const reqSummary =
+      reqEntries.length > 0
+        ? reqEntries
+            .slice(0, 6)
+            .map(([id, desc]) => `• ${id}: ${desc}`)
+            .join('\n')
+        : context.proposal.summary;
+    const upstreamLabels = Array.from(context.upstreamArtifacts.values()).map(
+      (a) => `${a.contractType}（${a.summary.slice(0, 48)}）`,
+    );
+    const dispatchLines = [
+      `项目：《${context.proposal.title}》`,
+      `核心需求：\n${reqSummary}`,
+      upstreamLabels.length > 0
+        ? `已就绪上游交付：${upstreamLabels.join('；')}`
+        : '上游输入：项目立项提案',
+      ...(context.historicalRejectionLessons.length > 0
+        ? [`避坑提醒：注入 ${context.historicalRejectionLessons.length} 条历史教训`]
+        : []),
+      ...(context.humanFeedbackDirective ? [`返工指示：${context.humanFeedbackDirective}`] : []),
+    ];
+    dialogueTurns.push({
+      turnId: `DLG-DISP-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      stageId: this.stageId,
+      attempt: 0,
+      kind: 'SUPERVISOR_DISPATCH',
+      senderRole: AgentRole.SUPERVISOR,
+      receiverRole: this.role,
+      senderLabel: '总控 Agent (陈工)',
+      headline: `向 ${this.role} 派发任务`,
+      body: dispatchLines.join('\n'),
+      timestampIso: new Date().toISOString(),
+    });
 
     // 步骤 1 & 2：意图识别并向前端实时广播交互状态
     const recognizedIntent = this.resolveStageIntent(context);
@@ -320,12 +358,14 @@ export abstract class AbstractWorkerAgent<
       feedbackInstruction: context.humanFeedbackDirective ?? undefined,
     });
 
-    const cacheOutcome = await this.cacheManager.lookup<TArtifact>(exactKey, semanticIntentText, {
-      minQualityRank: endpoint.capabilities.qualityRank,
-      promptSpecHash,
-      stageId: this.stageId,
-    });
-    if (cacheOutcome.isHit && cacheOutcome.cachedArtifact !== null) {
+    const cacheOutcome = this.shouldBypassCacheLookup(context)
+      ? null
+      : await this.cacheManager.lookup<TArtifact>(exactKey, semanticIntentText, {
+          minQualityRank: endpoint.capabilities.qualityRank,
+          promptSpecHash,
+          stageId: this.stageId,
+        });
+    if (cacheOutcome && cacheOutcome.isHit && cacheOutcome.cachedArtifact !== null) {
       this.broadcastProgress(
         context,
         SnapshotLifecycleState.CACHE_HIT,
@@ -360,6 +400,22 @@ export abstract class AbstractWorkerAgent<
         }),
       );
 
+      dialogueTurns.push({
+        turnId: `DLG-CACHE-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        stageId: this.stageId,
+        attempt: 0,
+        kind: 'CACHE_REUSE',
+        senderRole: this.role,
+        receiverRole: 'CACHE_ENGINE',
+        senderLabel: `${this.role}`,
+        headline: `命中 ${cacheOutcome.cacheLayer} 语义缓存，直接复用已校验方案`,
+        body: `直接复用已通过契约校验的历史成果：${cacheOutcome.cachedArtifact.summary}（节省约 ${cacheOutcome.savedTokensEstimate} Tokens）`,
+        modelUsed: `${endpoint.modelIdentifier} (${cacheOutcome.cacheLayer}_CACHE)`,
+        tokensConsumed: 0,
+        usedLiveGateway: false,
+        timestampIso: new Date().toISOString(),
+      });
+
       return new AgentExecutionOutcome<TArtifact>({
         artifact: cacheOutcome.cachedArtifact,
         modelUsed: `${endpoint.modelIdentifier} (${cacheOutcome.cacheLayer}_CACHE)`,
@@ -372,6 +428,7 @@ export abstract class AbstractWorkerAgent<
         usedFallbackTemplate: false,
         scopeDiffReport: scopeDiff,
         recognizedIntent,
+        dialogueTurns,
       });
     }
 
@@ -462,6 +519,27 @@ export abstract class AbstractWorkerAgent<
           activeEndpoint.capabilities.preferFewShotExample,
           lastRawCandidate,
         );
+        const promptPreview = `[System Prompt]\n${prompt.systemPrompt}\n\n[User Prompt]\n${prompt.userPrompt}`;
+        dialogueTurns.push({
+          turnId: `DLG-ASK-${attemptIndex}-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          stageId: this.stageId,
+          attempt: attemptIndex,
+          kind: 'AGENT_TO_AI',
+          senderRole: this.role,
+          receiverRole: 'AI_MODEL',
+          senderLabel: this.role,
+          headline:
+            attemptIndex === 0
+              ? `第 1 轮向 AI (${activeEndpoint.modelIdentifier}) 提问生成交付物`
+              : `第 ${attemptIndex + 1} 轮追问 AI (${activeEndpoint.modelIdentifier}) 修复格式/契约问题`,
+          body:
+            attemptIndex === 0
+              ? `目标：${recognizedIntent.intentDescription}\n已带上项目需求、上游上下文与输出格式规范，请 AI 生成结构化交付方案。`
+              : `上一轮未通过校验，向 AI 指出 ${violations.length} 项问题并要求重新生成：${violations.slice(0, 2).join('；')}`,
+          rawPayload: promptPreview.slice(0, 4000),
+          modelUsed: activeEndpoint.modelIdentifier,
+          timestampIso: new Date().toISOString(),
+        });
         const llm = await this.modelRouter.invokeChatCompletion({
           tier: activeTier,
           systemPrompt: prompt.systemPrompt,
@@ -486,6 +564,36 @@ export abstract class AbstractWorkerAgent<
         }
 
         const extracted = JsonExtractor.extract(llm.content);
+        const rawExtracted = extracted.ok ? (extracted.value as Record<string, unknown>) : null;
+        const aiSummary =
+          rawExtracted && typeof rawExtracted['summary'] === 'string'
+            ? rawExtracted['summary']
+            : llm.content.slice(0, 180);
+        const aiRationale =
+          rawExtracted && typeof rawExtracted['agentRationale'] === 'string'
+            ? rawExtracted['agentRationale']
+            : '';
+        dialogueTurns.push({
+          turnId: `DLG-ANS-${attemptIndex}-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          stageId: this.stageId,
+          attempt: attemptIndex,
+          kind: 'AI_TO_AGENT',
+          senderRole: 'AI_MODEL',
+          receiverRole: this.role,
+          senderLabel: `AI 模型 (${activeEndpoint.modelIdentifier})`,
+          headline: llm.usedLiveGateway
+            ? `实时模型回复（消耗 ${llm.receipt.totalTokens} Tokens）`
+            : `离线兜底模板输出（消耗 ${llm.receipt.totalTokens} Tokens）`,
+          body: aiRationale
+            ? `核心结论：${aiSummary}\n推理依据：${aiRationale}`
+            : `模型回复：${aiSummary}`,
+          rawPayload: llm.content.slice(0, 4000),
+          modelUsed: activeEndpoint.modelIdentifier,
+          tokensConsumed: llm.receipt.totalTokens,
+          usedLiveGateway: llm.usedLiveGateway,
+          timestampIso: new Date().toISOString(),
+        });
+
         if (!extracted.ok) {
           violations = [`OUTPUT_NOT_JSON: ${extracted.error ?? ''}`];
         } else {
@@ -532,6 +640,20 @@ export abstract class AbstractWorkerAgent<
         .map((v) => v.trim())
         .sort()
         .join('||');
+      if (violations.length > 0) {
+        dialogueTurns.push({
+          turnId: `DLG-RETRY-${attemptIndex}-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          stageId: this.stageId,
+          attempt: attemptIndex,
+          kind: 'CONTRACT_RETRY',
+          senderRole: this.role,
+          receiverRole: 'AI_MODEL',
+          senderLabel: `${this.role} 自检校验`,
+          headline: `发现 ${violations.length} 项校验问题，准备自愈重试`,
+          body: violations.join('\n'),
+          timestampIso: new Date().toISOString(),
+        });
+      }
       retryReasons.push(...violations);
       retryCount += 1;
 
@@ -592,8 +714,8 @@ export abstract class AbstractWorkerAgent<
     );
     const finalEndpoint = this.modelRouter.resolveEndpoint(activeTier);
 
-    // 步骤 6：若未发生非法范围阉割，则将合格契约产物写入双层缓存（带模型等级与 Prompt 版本元数据）
-    if (!scopeDiffReport.hasUnauthorizedScopeReduction) {
+    // 步骤 6：若未发生非法范围阉割且产出本身为可通过的成品，则将合格契约产物写入双层缓存（失败 QA 报告与失败自测禁止入缓存）
+    if (!scopeDiffReport.hasUnauthorizedScopeReduction && this.isArtifactCacheable(candidate)) {
       await this.cacheManager.storeVerifiedArtifact({
         exactKey,
         semanticIntentText,
@@ -644,6 +766,7 @@ export abstract class AbstractWorkerAgent<
       usedFallbackTemplate,
       scopeDiffReport,
       recognizedIntent,
+      dialogueTurns,
     });
   }
 
@@ -850,6 +973,27 @@ export abstract class AbstractWorkerAgent<
     _context: AgentExecutionInputContext,
   ): ReadonlyArray<string> {
     return [];
+  }
+
+  protected shouldBypassCacheLookup(_context: AgentExecutionInputContext): boolean {
+    return false;
+  }
+
+  protected isArtifactCacheable(artifact: TArtifact): boolean {
+    const raw = artifact as unknown as Record<string, unknown>;
+    if (raw.allAcceptanceCriteriaMet === false) {
+      return false;
+    }
+    if (typeof raw.securityIssuesFound === 'number' && raw.securityIssuesFound > 0) {
+      return false;
+    }
+    if (raw.selfTestPassed === false) {
+      return false;
+    }
+    if (raw.passed === false) {
+      return false;
+    }
+    return true;
   }
 
   /**

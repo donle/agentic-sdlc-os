@@ -8,6 +8,7 @@
  */
 
 import {
+  DynamicJsonArtifactContract,
   type IDomainArtifactContract,
   ProjectProposalContract,
   QaVerificationArtifactContract,
@@ -206,6 +207,38 @@ export class SecurityAndCoreDomainRiskHandler extends AbstractRiskRuleHandler {
 }
 
 /**
+ * 规则节点 5：通用动态契约风险评估（支持自定义工作流槽位的声明式风险标签与验收不通过阻塞）
+ */
+export class DynamicArtifactRiskHandler extends AbstractRiskRuleHandler {
+  protected override evaluateRule(
+    context: RiskEvaluationContext,
+    accumulator: RiskEvaluationAccumulator,
+  ): void {
+    if (!(context.artifact instanceof DynamicJsonArtifactContract)) {
+      return;
+    }
+    if (!context.artifact.passed) {
+      accumulator.addRiskScore(
+        65,
+        `自定义节点 [${context.stageId}] 验收结论 passed=false，需人工核验或打回修复`,
+      );
+    }
+    if (context.artifact.declaredRiskLevel === BusinessRiskLevel.CRITICAL) {
+      accumulator.addRiskScore(75, `自定义节点 [${context.stageId}] 声明 CRITICAL 级风险`);
+    } else if (context.artifact.declaredRiskLevel === BusinessRiskLevel.HIGH) {
+      accumulator.addRiskScore(55, `自定义节点 [${context.stageId}] 声明 HIGH 级风险`);
+    }
+    if (context.artifact.riskFlags.length > 0) {
+      const delta = Math.min(55, context.artifact.riskFlags.length * 25);
+      accumulator.addRiskScore(
+        delta,
+        `自定义节点 [${context.stageId}] 触发风险标签: ${context.artifact.riskFlags.join(', ')}`,
+      );
+    }
+  }
+}
+
+/**
  * 业务风险评估管道门面类 ( assembling the Chain of Responsibility )
  */
 export class RiskEvaluationPipeline {
@@ -218,8 +251,13 @@ export class RiskEvaluationPipeline {
     const scopeHandler = new ScopeReductionRiskHandler();
     const ddlHandler = new DatabaseDdlRiskHandler();
     const securityHandler = new SecurityAndCoreDomainRiskHandler();
+    const dynamicHandler = new DynamicArtifactRiskHandler();
 
-    escalationHandler.setNext(scopeHandler).setNext(ddlHandler).setNext(securityHandler);
+    escalationHandler
+      .setNext(scopeHandler)
+      .setNext(ddlHandler)
+      .setNext(securityHandler)
+      .setNext(dynamicHandler);
     this.headHandler = escalationHandler;
   }
 

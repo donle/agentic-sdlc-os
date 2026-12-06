@@ -64,6 +64,11 @@ export class QualityAssuranceAgent extends AbstractWorkerAgent<QaVerificationArt
     this.sandboxManager = deps.sandboxManager ?? new GitWorktreeSandboxManager();
   }
 
+  protected override shouldBypassCacheLookup(context: AgentExecutionInputContext): boolean {
+    // 回退修复分支上 QA 必须针对最新沙箱结果重新验证，禁止命中前分支缓存
+    return context.branchId !== 'branch-v1-main';
+  }
+
   protected override recognizeStageIntent(
     context: AgentExecutionInputContext,
   ): RecognizedStageIntent {

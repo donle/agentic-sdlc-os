@@ -18,23 +18,25 @@ export class JsonExtractor {
     if (!text || text.trim().length === 0) {
       return { ok: false, error: 'LLM 输出为空' };
     }
+    // 剥离推理模型（如 MiniMax / DeepSeek-R1）的 <think>...</think> 思考段，防止思考区内的花括号干扰 JSON 定位
+    const cleaned = text.replace(/<think>[\s\S]*?<\/think>/gi, '').trim() || text;
     const candidates: string[] = [];
 
     // 候选 1：剥离 markdown 代码围栏
-    const fence = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    const fence = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
     if (fence) {
       candidates.push(fence[1]);
     }
 
     // 候选 2：截取首个 { 到最后一个 }（容忍前后散文）
-    const firstBrace = text.indexOf('{');
-    const lastBrace = text.lastIndexOf('}');
+    const firstBrace = cleaned.indexOf('{');
+    const lastBrace = cleaned.lastIndexOf('}');
     if (firstBrace >= 0 && lastBrace > firstBrace) {
-      candidates.push(text.slice(firstBrace, lastBrace + 1));
+      candidates.push(cleaned.slice(firstBrace, lastBrace + 1));
     }
 
     // 候选 3：原文
-    candidates.push(text);
+    candidates.push(cleaned);
 
     let lastError = '无法定位 JSON 对象';
     for (const candidate of candidates) {
