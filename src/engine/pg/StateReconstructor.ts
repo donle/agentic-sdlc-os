@@ -9,6 +9,7 @@ import { ArtifactContractFactory } from '../../agents/deserialize/ArtifactContra
 import { ProjectProposalContract } from '../../domain/contracts.ts';
 import { AgentRole, SnapshotLifecycleState, WorkflowStageId } from '../../domain/enums.ts';
 import {
+  type AgentDialogueTurn,
   AgentUserNotification,
   HumanDecisionRecord,
   NegotiationTurnRecord,
@@ -157,8 +158,11 @@ export class StateReconstructor {
       proposal,
       initiatorActor: runRec.initiatorActor,
       createdByUserId: runRec.createdByUserId,
+      teamId: runRec.teamId,
+      teamName: runRec.teamName,
       stagePipeline: runRec.stagePipeline as WorkflowStageId[],
       workflowTemplateId: runRec.workflowTemplateId,
+      blueprintSnapshot: runRec.blueprintSnapshot ?? null,
       scenarioHints: (runRec.scenarioHints ?? {}) as ScenarioHints,
       tokenBudget: runRec.tokenBudget,
     });
@@ -203,6 +207,9 @@ export class StateReconstructor {
         cacheHit: Boolean(raw.cacheHit),
         retryCount: Number(raw.retryCount ?? 0),
         tokensConsumed: Number(raw.tokensConsumed ?? 0),
+        dialogueTurns: Array.isArray(raw.dialogueTurns)
+          ? (raw.dialogueTurns as AgentDialogueTurn[])
+          : [],
         initialState: String(raw.state ?? 'APPROVED') as SnapshotLifecycleState,
         createdAtIso: String(raw.createdAtIso ?? new Date().toISOString()),
       });

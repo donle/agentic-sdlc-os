@@ -14,6 +14,10 @@ import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 
 import { AgentRole, ModelRoutingTier, WorkflowStageId } from '../domain/enums.ts';
+import {
+  DEFAULT_WORKFLOW_TOKEN_BUDGET,
+  resolveDefaultTokenBudgetLimit,
+} from '../domain/workflowBlueprint.ts';
 import { AgentRegistry } from '../agents/AgentRegistry.ts';
 
 export type DslGatePolicyMode = 'RISK_BASED' | 'FORCE_HUMAN_GATE';
@@ -203,8 +207,11 @@ export class WorkflowDslLoader {
     const rawGuardrails = wf.guardrails ?? {};
     const guardrails: DslGuardrailsConfig = {
       maxNegotiationTurns: Number(rawGuardrails.maxNegotiationTurns ?? 3),
-      maxExecutionRetries: Number(rawGuardrails.maxExecutionRetries ?? 2),
-      tokenBudgetLimit: Number(rawGuardrails.tokenBudgetLimit ?? 120000),
+      maxExecutionRetries: Number(rawGuardrails.maxExecutionRetries ?? 1),
+      tokenBudgetLimit:
+        rawGuardrails.tokenBudgetLimit === undefined
+          ? resolveDefaultTokenBudgetLimit(DEFAULT_WORKFLOW_TOKEN_BUDGET)
+          : Number(rawGuardrails.tokenBudgetLimit),
       enableSemanticCache: Boolean(rawGuardrails.enableSemanticCache ?? true),
       enableFalseConsensusDiffGuard: Boolean(rawGuardrails.enableFalseConsensusDiffGuard ?? true),
       highRiskScoreThreshold: Number(rawGuardrails.highRiskScoreThreshold ?? 60),
@@ -213,9 +220,12 @@ export class WorkflowDslLoader {
     if (guardrails.maxNegotiationTurns < 1) {
       throw new Error(`工作流 DSL [${sourceLabel}] maxNegotiationTurns 必须 >= 1`);
     }
-    if (!Number.isFinite(guardrails.tokenBudgetLimit) || guardrails.tokenBudgetLimit < 1000) {
+    if (
+      !Number.isFinite(guardrails.tokenBudgetLimit) ||
+      (guardrails.tokenBudgetLimit !== 0 && guardrails.tokenBudgetLimit < 1000)
+    ) {
       throw new Error(
-        `工作流 DSL [${sourceLabel}] tokenBudgetLimit 必须 >= 1000（预算守卫 B3 的硬下限）`,
+        `工作流 DSL [${sourceLabel}] tokenBudgetLimit 必须为 0（不限）或 >= 1000（预算守卫 B3 的硬下限）`,
       );
     }
 

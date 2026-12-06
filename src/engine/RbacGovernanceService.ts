@@ -222,6 +222,50 @@ export class RbacGovernanceService {
         ],
         avatarBadge: '📊 DA',
       }),
+
+      new EnterpriseUserAccount({
+        userId: 'user-fin-pm-01',
+        displayName: '林敏 (金融PM)',
+        jobTitle: '清分产品经理',
+        department: '金融清分产品部',
+        teamId: 'team-fintech',
+        teamName: '金融清分与结算 Team',
+        tier: UserHierarchyTier.STAGE_SPECIALIST,
+        specialistDomain: SpecialistDomain.PRODUCT_MANAGEMENT,
+        counterpartAgentRole: AgentRole.PRODUCT_MANAGER,
+        ownedStageIds: [
+          WorkflowStageId.STAGE_0_INITIATION,
+          WorkflowStageId.STAGE_1_PM,
+          WorkflowStageId.STAGE_2_PD,
+        ],
+        permissions: [
+          SystemPermissionCode.VIEW_SHARED_WORKFLOW,
+          SystemPermissionCode.CREATE_PROPOSAL,
+          SystemPermissionCode.APPROVE_ASSIGNED_STAGE_GATE,
+          SystemPermissionCode.INVOKE_SUPERVISOR_ROLLBACK,
+        ],
+        avatarBadge: '💳 FIN-PM',
+      }),
+
+      new EnterpriseUserAccount({
+        userId: 'user-fin-eng-01',
+        displayName: '周航 (金融研发)',
+        jobTitle: '结算研发工程师',
+        department: '金融结算工程部',
+        teamId: 'team-fintech',
+        teamName: '金融清分与结算 Team',
+        tier: UserHierarchyTier.STAGE_SPECIALIST,
+        specialistDomain: SpecialistDomain.SOFTWARE_ENGINEERING,
+        counterpartAgentRole: AgentRole.SOFTWARE_ENGINEER,
+        ownedStageIds: [WorkflowStageId.STAGE_3B_ENGINEER],
+        permissions: [
+          SystemPermissionCode.VIEW_SHARED_WORKFLOW,
+          SystemPermissionCode.APPROVE_ASSIGNED_STAGE_GATE,
+          SystemPermissionCode.EXECUTE_SANDBOX_VERIFICATION,
+          SystemPermissionCode.INVOKE_SUPERVISOR_ROLLBACK,
+        ],
+        avatarBadge: '🏦 FIN-ENG',
+      }),
     ];
 
     for (const user of roster) {
@@ -348,6 +392,8 @@ export class RbacGovernanceService {
         return ['质量负责人 (QA_SPECIALIST)', '最高管理员 (PROJECT_ADMIN)'];
       case WorkflowStageId.STAGE_5_DA:
         return ['数据分析师 (DA_SPECIALIST)', '最高管理员 (PROJECT_ADMIN)'];
+      default:
+        return ['最高管理员 (PROJECT_ADMIN)'];
     }
   }
 

@@ -25,6 +25,8 @@ export type RagEmbeddingSource = 'HASH_FALLBACK' | 'REAL_EMBEDDING';
 export interface NegativeExperienceVectorRecord {
   readonly recordId: string;
   readonly stageId: WorkflowStageId;
+  /** Phase 2：可选绑定独立 Agent ID，使同一 Agent 跨工作流携带个人避坑记忆 */
+  readonly agentId?: string;
   readonly desensitizedLesson: string;
   readonly embedding: ReadonlyArray<number>;
   readonly createdAtIso: string;
@@ -37,6 +39,7 @@ export interface NegativeExperienceVectorRecord {
 export interface RetrievedNegativeLesson {
   readonly recordId: string;
   readonly stageId: WorkflowStageId;
+  readonly agentId?: string;
   readonly desensitizedLesson: string;
   readonly similarityScore: number;
   /** G2：查询向量与记录向量来源不一致（哈希 vs 真实 embedding 混检），相似度仅供参考 */
@@ -136,6 +139,7 @@ export class NegativeExperienceRagEngine {
   public ingestRejectionLesson(
     stageId: WorkflowStageId,
     rawLessonText: string,
+    agentId?: string,
   ): NegativeExperienceVectorRecord {
     const desensitized = this.desensitizer.desensitize(rawLessonText);
     const embedding = NegativeExperienceRagEngine.computeNormalizedEmbedding(
@@ -145,6 +149,7 @@ export class NegativeExperienceRagEngine {
     const record: NegativeExperienceVectorRecord = {
       recordId: `RAG-LESSON-${this.records.length + 1}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       stageId,
+      ...(agentId ? { agentId } : {}),
       desensitizedLesson: desensitized.sanitizedText,
       embedding,
       createdAtIso: new Date().toISOString(),
@@ -160,16 +165,25 @@ export class NegativeExperienceRagEngine {
   }
 
   /**
-   * 基于向量余弦相似度检索指定阶段的 Top-K 历史驳回经验。
+   * 基于向量余弦相似度检索指定阶段或指定 Agent 的 Top-K 历史驳回经验。
    * G2：查询向量优先真实 embedding（异步），失败回落哈希（确定性，与旧行为一致）。
    */
   public async retrieveTopKSimilarLessons(params: {
-    stageId: WorkflowStageId;
+    stageId?: WorkflowStageId;
+    agentId?: string;
     queryText: string;
     topK?: number;
   }): Promise<ReadonlyArray<RetrievedNegativeLesson>> {
     const topK = params.topK ?? 5;
-    const stageRecords = this.records.filter((r) => r.stageId === params.stageId);
+    const stageRecords = this.records.filter((r) => {
+      if (params.agentId && r.agentId === params.agentId) {
+        return true;
+      }
+      if (params.stageId && r.stageId === params.stageId) {
+        return !params.agentId || !r.agentId;
+      }
+      return false;
+    });
     if (stageRecords.length === 0) {
       return [];
     }

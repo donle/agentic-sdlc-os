@@ -20,6 +20,7 @@ import {
 } from '../agents/AbstractWorkerAgent.ts';
 import { BoundedNegotiationMediator } from '../agents/BoundedNegotiationMediator.ts';
 import { JsonExtractor } from '../agents/prompt/JsonExtractor.ts';
+import { STAGE_PROMPT_SPECS } from '../agents/prompt/StagePromptSpecs.ts';
 import { DataAnalystAgent } from '../agents/DataAnalystAgent.ts';
 import { ProductDesignerAgent } from '../agents/ProductDesignerAgent.ts';
 import { ProductManagerAgent } from '../agents/ProductManagerAgent.ts';
@@ -28,12 +29,35 @@ import { SoftwareEngineerAgent } from '../agents/SoftwareEngineerAgent.ts';
 import { EscalateConflictToHumanCommand, SupervisorAgent } from '../agents/SupervisorAgent.ts';
 import { TechLeadAgent } from '../agents/TechLeadAgent.ts';
 import {
+  DynamicJsonArtifactContract,
   PrdArtifactContract,
   ProjectProposalContract,
   QaVerificationArtifactContract,
   TechSpecArtifactContract,
   UiDesignArtifactContract,
 } from '../domain/contracts.ts';
+import {
+  validateWorkflowBlueprint,
+  type WorkflowBlueprint,
+  type WorkflowEdge,
+  type WorkflowSlotNode,
+} from '../domain/workflowBlueprint.ts';
+import { AgentConfigStore } from '../agents/config/AgentConfigStore.ts';
+import { ConfigurableWorkerAgent } from '../agents/ConfigurableWorkerAgent.ts';
+import { AgentKnowledgeBaseEngine } from '../agents/knowledge/AgentKnowledgeBaseEngine.ts';
+import { AgentMcpManager } from '../agents/mcp/AgentMcpManager.ts';
+import { LocalSandboxMcpServer } from '../agents/mcp/LocalSandboxMcpServer.ts';
+import { AgentPluginRegistry } from '../agents/plugins/AgentPluginRegistry.ts';
+import { AcpRuntimeAdapter } from '../agents/runtime/AcpRuntimeAdapter.ts';
+import { BuiltinAgentRuntime } from '../agents/runtime/BuiltinAgentRuntime.ts';
+import {
+  ToolApprovalSuspendedError,
+  type MidTurnExecutionCheckpoint,
+} from '../agents/runtime/ExecutionCheckpointStore.ts';
+import { SkillRegistry } from '../agents/skills/SkillRegistry.ts';
+import { AgentPlaygroundService } from '../agents/training/AgentPlaygroundService.ts';
+import { MetaArchitectService } from './MetaArchitectService.ts';
+import { WorkflowBlueprintStore } from './WorkflowBlueprintStore.ts';
 import {
   AgentRole,
   DecisionVerdict,
@@ -44,14 +68,17 @@ import {
   WorkflowStageId,
 } from '../domain/enums.ts';
 import type { ScenarioHints } from '../domain/scenario.ts';
+import { DEFAULT_PROJECT_TEAMS, resolveTeamMeta } from '../domain/rbac.ts';
 import {
   AgentUserNotification,
   HumanDecisionRecord,
+  type NegotiationTurnRecord,
   StageSnapshotMemento,
   StageTeamCommentRecord,
   type TeamCommentCategory,
 } from '../domain/models.ts';
 import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { WorkflowDomainEvent, WorkflowEventBus } from '../patterns/EventBus.ts';
 import { FalseConsensusGuard } from '../patterns/FalseConsensusGuard.ts';
 import { ModelEndpointDescriptor, ModelRouterGateway } from '../patterns/ModelRouterGateway.ts';
@@ -86,6 +113,7 @@ import { ALL_CONTEXT_NEED_TYPES, STAGE_CONTEXT_NEEDS } from '../agents/context/t
 import type { ContextNeed } from '../agents/context/types.ts';
 
 import { MAX_AUTO_REPAIRS } from './repairLoop.ts';
+import { PmCoordinationLedger, type PmChatMessageRecord } from './PmCoordinationLedger.ts';
 
 function appendImpersonationAttribution(actorLabel: string, impersonatedByLabel?: string): string {
   const cleanAdmin = impersonatedByLabel?.trim();
@@ -114,6 +142,18 @@ export class WorkflowOrchestratorFacade {
   public readonly supervisorAgent: SupervisorAgent;
   public readonly stateEngine: DagWorkflowStateEngine;
   public readonly retrospectiveRunner: RetrospectiveTaskRunner;
+  public readonly pmLedger: PmCoordinationLedger;
+  /** Phase 2-4：独立 Agent 资产库、正向知识库、渐进式 Skill、独立 MCP、自定义工作流蓝图与双 Runtime */
+  public readonly agentConfigStore: AgentConfigStore;
+  public readonly kbEngine: AgentKnowledgeBaseEngine;
+  public readonly skillRegistry: SkillRegistry;
+  public readonly mcpManager: AgentMcpManager;
+  public readonly pluginRegistry: AgentPluginRegistry;
+  public readonly blueprintStore: WorkflowBlueprintStore;
+  public readonly builtinRuntime: BuiltinAgentRuntime;
+  public readonly acpRuntime: AcpRuntimeAdapter;
+  public readonly playgroundService: AgentPlaygroundService;
+  public readonly metaArchitect: MetaArchitectService;
   private dslConfig: WorkflowDslConfiguration;
   private activeRunIdAfterRestore: string | null = null;
   private contextRegistry: ToolRegistry | null = null;
@@ -155,19 +195,46 @@ export class WorkflowOrchestratorFacade {
       new GatewayEmbeddingProvider(this.modelRouter),
     );
     this.fulfillmentTracker = new IntentFulfillmentTracker();
+    const envBaseUrl = (process.env.LLM_BASE_URL ?? process.env.LITELLM_BASE_URL ?? '')
+      .trim()
+      .replace(/\/v1\/?$/, '')
+      .replace(/\/$/, '');
+    const envModel = (process.env.LLM_MODEL ?? '').trim();
+    const envSupportsSchema =
+      process.env.LLM_SUPPORTS_JSON_SCHEMA !== undefined
+        ? process.env.LLM_SUPPORTS_JSON_SCHEMA !== 'false'
+        : undefined;
+    const envTemp =
+      process.env.LLM_TEMPERATURE !== undefined &&
+      Number.isFinite(Number(process.env.LLM_TEMPERATURE))
+        ? Number(process.env.LLM_TEMPERATURE)
+        : undefined;
+    const envCaps = {
+      ...(envSupportsSchema !== undefined ? { supportsJsonSchema: envSupportsSchema } : {}),
+      ...(envTemp !== undefined ? { recommendedTemperature: envTemp } : {}),
+    };
     for (const [tier, cfg] of this.dslConfig.modelRouting.entries()) {
+      const isLocalDefault = cfg.provider.toLowerCase().includes('local');
+      const overrideModel =
+        (isLocalDefault
+          ? (process.env.LOCAL_LLM_MODEL ?? envModel)
+          : (process.env.HIGH_REASONING_MODEL ?? envModel)
+        ).trim() || cfg.modelName;
       this.modelRouter.registerEndpoint(
         new ModelEndpointDescriptor({
           tier,
-          providerName: cfg.provider,
-          modelIdentifier: cfg.modelName,
+          providerName: envBaseUrl ? 'OpenAI-Compatible-Gateway' : cfg.provider,
+          modelIdentifier: overrideModel,
           costPer1kTokensUsd: cfg.costPer1kTokensUsd,
-          isLocalPrivateModel: cfg.provider.toLowerCase().includes('local'),
+          isLocalPrivateModel: envBaseUrl ? false : isLocalDefault,
+          ...(envBaseUrl ? { baseUrl: envBaseUrl } : {}),
+          ...(Object.keys(envCaps).length > 0 ? { capabilities: envCaps } : {}),
         }),
       );
     }
 
     this.falseConsensusGuard = new FalseConsensusGuard();
+    this.pmLedger = new PmCoordinationLedger();
     this.riskPipeline = new RiskEvaluationPipeline(
       params?.highRiskThreshold ?? this.dslConfig.guardrails.highRiskScoreThreshold,
     );
@@ -416,6 +483,54 @@ export class WorkflowOrchestratorFacade {
     for (const agent of this.agentRegistry.values()) {
       agent.setContextRegistry(this.contextRegistry);
     }
+
+    // Phase 2-4：初始化独立 Agent 资产层、知识库、渐进式 Skill、独立 MCP、工作流蓝图仓库与双 Runtime
+    this.agentConfigStore = new AgentConfigStore({ seedBuiltins: true });
+    this.agentConfigStore.seedGeneralPurposePresets();
+    this.kbEngine = new AgentKnowledgeBaseEngine({
+      embeddingProvider: new GatewayEmbeddingProvider(this.modelRouter),
+    });
+    this.skillRegistry = new SkillRegistry({ seedBuiltins: true });
+    this.mcpManager = new AgentMcpManager();
+    this.mcpManager.registerInProcessServer(
+      'mcp_local_sandbox',
+      new LocalSandboxMcpServer({
+        rootDir: this.sandboxManager.getRootDir(),
+        allowWrite: true,
+        allowTestExec: true,
+      }),
+    );
+    this.pluginRegistry = new AgentPluginRegistry({ seedBuiltins: true });
+    this.blueprintStore = new WorkflowBlueprintStore({
+      initialDsl: this.dslConfig,
+      agentStore: this.agentConfigStore,
+    });
+    this.blueprintStore.seedGeneralPurposeBlueprints(this.agentConfigStore);
+    this.builtinRuntime = new BuiltinAgentRuntime({
+      modelRouter: this.modelRouter,
+      kbEngine: this.kbEngine,
+      skillRegistry: this.skillRegistry,
+      mcpManager: this.mcpManager,
+      agentConfigStore: this.agentConfigStore,
+      pluginRegistry: this.pluginRegistry,
+    });
+    this.acpRuntime = new AcpRuntimeAdapter({
+      modelRouter: this.modelRouter,
+    });
+    this.playgroundService = new AgentPlaygroundService({
+      agentConfigStore: this.agentConfigStore,
+      skillRegistry: this.skillRegistry,
+      negativeRag: this.auditLedger.ragEngine,
+      modelRouter: this.modelRouter,
+      builtinRuntime: this.builtinRuntime,
+      acpRuntime: this.acpRuntime,
+    });
+    this.metaArchitect = new MetaArchitectService({
+      modelRouter: this.modelRouter,
+      agentConfigStore: this.agentConfigStore,
+      skillRegistry: this.skillRegistry,
+      kbEngine: this.kbEngine,
+    });
   }
 
   public addTeamComment(params: {
@@ -529,6 +644,8 @@ export class WorkflowOrchestratorFacade {
     proposal: ProjectProposalContract;
     initiatorActor: string;
     initiatorUserId?: string;
+    teamId?: string;
+    teamName?: string;
     scenarioHints?: ScenarioHints;
   }): Promise<WorkflowRunState> {
     const validation = params.proposal.validateContractIntegrity();
@@ -536,12 +653,22 @@ export class WorkflowOrchestratorFacade {
       throw new Error(`提案契约校验不通过：${validation.getViolations().join('; ')}`);
     }
 
+    const initiatorUser = params.initiatorUserId
+      ? this.rbacService.getUserOrDefault(params.initiatorUserId)
+      : null;
+    const team = resolveTeamMeta(
+      params.teamId ?? initiatorUser?.teamId,
+      params.teamName ?? initiatorUser?.teamName,
+    );
+
     const runId = `RUN-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const runState = this.stateEngine.createRun({
       runId,
       proposal: params.proposal,
       initiatorActor: params.initiatorActor,
       createdByUserId: params.initiatorUserId,
+      teamId: team.teamId,
+      teamName: team.teamName,
       stagePipeline: this.dslConfig.getStageOrder(),
       workflowTemplateId: this.dslConfig.id,
       scenarioHints: params.scenarioHints,
@@ -554,6 +681,628 @@ export class WorkflowOrchestratorFacade {
       await this.continueExecutionUntilGateOrCompleteUnlocked(runId);
     });
     return runState;
+  }
+
+  /**
+   * Phase 4：按自定义工作流蓝图（WorkflowBlueprint）与槽位绑定（WorkflowBinding）启动真 DAG 运行。
+   * 启动前强制校验蓝图无环且无未填充的空位槽位（boundAgentId === null 将明确阻断并提示）。
+   */
+  public async startBlueprintWorkflow(params: {
+    blueprintId: string;
+    proposal: ProjectProposalContract;
+    initiatorActor: string;
+    initiatorUserId?: string;
+    teamId?: string;
+    teamName?: string;
+    scenarioHints?: ScenarioHints;
+  }): Promise<WorkflowRunState> {
+    const validation = params.proposal.validateContractIntegrity();
+    if (!validation.isValid()) {
+      throw new Error(`提案契约校验不通过：${validation.getViolations().join('; ')}`);
+    }
+    const blueprint = this.blueprintStore.getBlueprint(params.blueprintId);
+    if (!blueprint) {
+      throw new Error(`未找到工作流蓝图: [${params.blueprintId}]`);
+    }
+    const knownAgentIds = new Set(this.agentConfigStore.listProfiles().map((p) => p.agentId));
+    const bpCheck = validateWorkflowBlueprint(blueprint, {
+      requireFullyBound: true,
+      knownAgentIds,
+    });
+    if (!bpCheck.valid || !bpCheck.runnable) {
+      throw new Error(`工作流蓝图 [${blueprint.name}] 不可启动：${bpCheck.errors.join('；')}`);
+    }
+
+    // 固化运行时的蓝图快照（防止后续编辑模板污染历史运行）
+    const frozenBlueprint: WorkflowBlueprint = JSON.parse(
+      JSON.stringify(blueprint),
+    ) as WorkflowBlueprint;
+    const initiatorUser = params.initiatorUserId
+      ? this.rbacService.getUserOrDefault(params.initiatorUserId)
+      : null;
+    const team = resolveTeamMeta(
+      params.teamId ?? initiatorUser?.teamId,
+      params.teamName ?? initiatorUser?.teamName,
+    );
+    const runId = `RUN-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const runState = this.stateEngine.createRun({
+      runId,
+      proposal: params.proposal,
+      initiatorActor: params.initiatorActor,
+      createdByUserId: params.initiatorUserId,
+      teamId: team.teamId,
+      teamName: team.teamName,
+      stagePipeline: bpCheck.topologicalOrder as WorkflowStageId[],
+      workflowTemplateId: frozenBlueprint.blueprintId,
+      blueprintSnapshot: frozenBlueprint,
+      scenarioHints: params.scenarioHints,
+      tokenBudget: frozenBlueprint.guardrails.tokenBudgetLimit,
+    });
+
+    await this.withRunLock(runId, async () => {
+      await this.continueBlueprintExecutionUnlocked(runState);
+    });
+    return runState;
+  }
+
+  /**
+   * Phase 4：安全评估蓝图边条件（无 eval，支持 artifact.passed / challengeNote / riskFlags / declaredRiskLevel）
+   */
+  private evaluateBlueprintEdgeCondition(
+    edge: WorkflowEdge,
+    artifact: DynamicJsonArtifactContract,
+  ): boolean {
+    const expr = (edge.conditionExpr ?? '').trim();
+    if (!expr) {
+      if (edge.kind === 'LOOP_BACK') {
+        return artifact.passed === false;
+      }
+      if (edge.kind === 'NEGOTIATE') {
+        return artifact.challengeNote !== null && artifact.challengeNote.length > 0;
+      }
+      return true;
+    }
+    if (/artifact\.passed\s*===?\s*false/i.test(expr)) {
+      return artifact.passed === false;
+    }
+    if (/artifact\.passed\s*===?\s*true/i.test(expr)) {
+      return artifact.passed === true;
+    }
+    if (/artifact\.challengeNote\s*!==?\s*null/i.test(expr)) {
+      return artifact.challengeNote !== null && artifact.challengeNote.length > 0;
+    }
+    if (/artifact\.riskFlags\.length\s*>\s*0/i.test(expr)) {
+      return artifact.riskFlags.length > 0;
+    }
+    const riskMatch = expr.match(
+      /artifact\.declaredRiskLevel\s*===?\s*['"]?(HIGH|CRITICAL|MEDIUM|LOW)['"]?/i,
+    );
+    if (riskMatch) {
+      return artifact.declaredRiskLevel.toUpperCase() === riskMatch[1].toUpperCase();
+    }
+    return false;
+  }
+
+  /**
+   * 自我编排 — 运行期动态重规划：在指定目标节点之前插入新岗位槽位并继续推进
+   */
+  public async replanInsertNode(params: {
+    runId: string;
+    beforeNodeId: string;
+    newNode: WorkflowSlotNode;
+    actorUserId?: string;
+    reason?: string;
+  }): Promise<WorkflowRunState> {
+    return await this.withRunLock(params.runId, async () => {
+      const runState = this.stateEngine.getRunOrThrow(params.runId);
+      runState.replanInsertNodeBefore({
+        beforeNodeId: params.beforeNodeId,
+        newNode: params.newNode,
+      });
+      this.eventBus.publishNotification(
+        new AgentUserNotification({
+          notificationId: `NOTIF-REPLAN-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          runId: runState.runId,
+          branchId: runState.getActiveBranchId(),
+          stageId: params.newNode.nodeId as WorkflowStageId,
+          senderRole: AgentRole.SUPERVISOR,
+          category: NotificationCategory.STAGE_PROGRESS,
+          title: `【运行期动态重规划】已在 [${params.beforeNodeId}] 前插入岗位 [${params.newNode.slotName}]`,
+          message:
+            params.reason ?? `动态插入槽位 ${params.newNode.nodeId}，将在前置依赖完成后自动执行`,
+          relatedSnapshotId: 'REPLAN',
+          requiresHumanAction: false,
+        }),
+      );
+      this.syncPersistenceState();
+      return runState;
+    });
+  }
+
+  /**
+   * Harness 原语 — 事中工具审批断点恢复：人类对挂起的高危工具调用做出允许/拒绝裁决，无损续跑该节点与后续 DAG
+   */
+  public async resolveToolCheckpointAndResume(params: {
+    checkpointId: string;
+    approved: boolean;
+    actorUserId?: string;
+    comment?: string;
+  }): Promise<WorkflowRunState> {
+    const cp = this.builtinRuntime.checkpointStore.getCheckpoint(params.checkpointId);
+    if (!cp) {
+      throw new Error(`未找到待审批的工具断点: [${params.checkpointId}]`);
+    }
+    return await this.withRunLock(cp.runId, async () => {
+      const user = this.rbacService.getUserOrDefault(params.actorUserId ?? 'user-admin-01');
+      const resolved = this.builtinRuntime.checkpointStore.resolveCheckpoint({
+        checkpointId: params.checkpointId,
+        approved: params.approved,
+        resolvedBy: `${user.displayName} (${user.jobTitle})`,
+        comment: params.comment,
+      });
+      this.eventBus.resolveNotificationBySnapshotId(`CHK:${resolved.checkpointId}`);
+      const runState = this.stateEngine.getRunOrThrow(cp.runId);
+      runState.setNodeStatus(cp.nodeId, 'PENDING');
+      runState.setStatus('RUNNING');
+      return await this.continueBlueprintExecutionUnlocked(runState, {
+        checkpoint: resolved,
+        decision: { approved: params.approved, comment: params.comment },
+      });
+    });
+  }
+
+  /**
+   * Phase 4 + 自我编排：真 DAG 蓝图执行循环（支持同层并行节点、动态 Map-Reduce 扇出裂变、事中断点挂起续跑、通用 NEGOTIATE/LOOP_BACK）
+   */
+  private async continueBlueprintExecutionUnlocked(
+    runState: WorkflowRunState,
+    resumePayload?: {
+      readonly checkpoint: MidTurnExecutionCheckpoint;
+      readonly decision: { readonly approved: boolean; readonly comment?: string };
+    },
+  ): Promise<WorkflowRunState> {
+    let activeResume = resumePayload;
+
+    while (runState.getStatus() === 'RUNNING') {
+      const blueprint = runState.getBlueprintSnapshot();
+      if (!blueprint) {
+        return await this.continueExecutionUntilGateOrCompleteUnlocked(runState.runId);
+      }
+
+      const nodeById = new Map<string, WorkflowSlotNode>(blueprint.nodes.map((n) => [n.nodeId, n]));
+      const digestFieldsByNode = new Map<string, ReadonlyArray<string>>();
+      for (const n of blueprint.nodes) {
+        if (n.digestFields && n.digestFields.length > 0) {
+          digestFieldsByNode.set(n.nodeId, n.digestFields);
+        }
+      }
+
+      if (runState.areAllBlueprintNodesCompleted()) {
+        runState.setStatus('COMPLETED');
+        this.onRunReachedTerminalState(runState);
+        break;
+      }
+
+      const readyNodeIds = runState.getReadyNodeIds();
+      if (readyNodeIds.length === 0) {
+        if (runState.hasAnyPendingGateNode()) {
+          runState.setStatus('PAUSED_AT_HUMAN_GATE');
+        }
+        break;
+      }
+
+      const rollbackDirective = runState.consumePendingRollbackDirective();
+
+      // 同层就绪节点并行执行（如 1 统筹 -> 2 并行审查 或动态 Map-Reduce 裂变出的 N 个子节点）
+      const batchResults = await Promise.all(
+        readyNodeIds.map(async (nodeId) => {
+          const slot = nodeById.get(nodeId);
+          if (!slot || !slot.boundAgentId) {
+            throw new Error(`工作流槽位 [${nodeId}] 未绑定有效 Agent`);
+          }
+          const profile = this.agentConfigStore.getProfile(slot.boundAgentId);
+          if (!profile) {
+            throw new Error(`槽位 [${nodeId}] 绑定的 Agent [${slot.boundAgentId}] 不存在`);
+          }
+
+          runState.setNodeStatus(nodeId, 'RUNNING');
+          const runtime = profile.runtime.type === 'acp' ? this.acpRuntime : this.builtinRuntime;
+          const hasOutgoingDelegateEdges = blueprint.edges.some(
+            (e) => e.fromNodeId === slot.nodeId && e.kind === 'DELEGATE',
+          );
+          const runRelWorkingDir = path.relative(
+            this.sandboxManager.getRootDir(),
+            this.sandboxManager.resolveWorkspacePath(runState.runId, runState.getActiveBranchId()),
+          );
+          const worker = new ConfigurableWorkerAgent({
+            profile,
+            nodeId: slot.nodeId,
+            slotName: slot.slotName,
+            responsibilityPrompt: slot.responsibilityPrompt,
+            outputSchema: slot.outputSchemaOverride ?? profile.defaultOutputSchema,
+            digestFieldsByNode,
+            workingDir: runRelWorkingDir,
+            requiredVerificationTools: slot.requiredVerificationTools,
+            runtime,
+            eventBus: this.eventBus,
+            cacheManager: this.cacheManager,
+            fulfillmentTracker: this.fulfillmentTracker,
+            modelRouter: this.modelRouter,
+            falseConsensusGuard: this.falseConsensusGuard,
+            maxExecutionRetries: blueprint.guardrails.maxExecutionRetries,
+            maxDelegationDepth: hasOutgoingDelegateEdges ? 0 : 1,
+          });
+
+          const lessons = await this.auditLedger.getRejectionLessonsForStage(
+            nodeId as WorkflowStageId,
+            `${runState.proposal.title} ${runState.proposal.summary}`,
+            5,
+            profile.agentId,
+          );
+
+          const inputCtx = new AgentExecutionInputContext({
+            runId: runState.runId,
+            branchId: runState.getActiveBranchId(),
+            proposal: runState.proposal,
+            upstreamArtifacts: runState.getApprovedUpstreamArtifactsMap(),
+            historicalRejectionLessons: lessons,
+            humanFeedbackDirective: rollbackDirective,
+            scenarioHints: runState.scenarioHints,
+            tokenBudgetRemaining:
+              runState.getTokenBudget() <= 0
+                ? -1
+                : Math.max(0, runState.getTokenBudget() - runState.getTokensUsedTotal()),
+          });
+
+          const isResumingThisNode = activeResume?.checkpoint.nodeId === nodeId;
+          try {
+            const outcome = await worker.executeStagePipeline(inputCtx, {
+              skipCache: !blueprint.guardrails.enableSemanticCache || isResumingThisNode,
+              ...(isResumingThisNode
+                ? {
+                    resumeCheckpoint: activeResume!.checkpoint,
+                    resumeDecision: activeResume!.decision,
+                  }
+                : {}),
+            });
+            return { ok: true as const, slot, profile, worker, outcome };
+          } catch (err) {
+            return { ok: false as const, slot, profile, error: err };
+          }
+        }),
+      );
+      activeResume = undefined;
+
+      let triggeredLoopBack = false;
+      let anyPausedForHuman = false;
+
+      for (const item of batchResults) {
+        if (!item.ok) {
+          if (item.error instanceof ToolApprovalSuspendedError) {
+            const cp = item.error.checkpoint;
+            runState.setNodeStatus(item.slot.nodeId, 'PENDING_HUMAN_GATE');
+            anyPausedForHuman = true;
+            this.eventBus.publishNotification(
+              new AgentUserNotification({
+                notificationId: `NOTIF-CHK-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                runId: runState.runId,
+                branchId: runState.getActiveBranchId(),
+                stageId: item.slot.nodeId as WorkflowStageId,
+                senderRole: item.profile.agentId as AgentRole,
+                category: NotificationCategory.PENDING_VERIFICATION,
+                title: `【事中工具审批暂停】${item.slot.slotName} 请求调用 ${cp.pendingToolCall.name}`,
+                message: `原因：${cp.reason}。参数：${JSON.stringify(cp.pendingToolCall.args).slice(0, 200)}`,
+                relatedSnapshotId: `CHK:${cp.checkpointId}`,
+                requiresHumanAction: true,
+                actionOptions: [
+                  {
+                    actionKey: 'APPROVE_TOOL',
+                    label: '批准执行该工具并续跑',
+                    verdict: DecisionVerdict.APPROVE,
+                  },
+                  {
+                    actionKey: 'DENY_TOOL',
+                    label: '拒绝执行并令 Agent 改用安全方案',
+                    verdict: DecisionVerdict.REJECT,
+                  },
+                ],
+              }),
+            );
+            continue;
+          }
+
+          const isBudget = item.error instanceof TokenBudgetExceededError;
+          runState.setStatus(isBudget ? 'ABORTED_TOKEN_BUDGET' : 'ABORTED');
+          this.onRunReachedTerminalState(runState);
+          const errMsg = item.error instanceof Error ? item.error.message : String(item.error);
+          this.eventBus.publishNotification(
+            new AgentUserNotification({
+              notificationId: `NOTIF-BP-FAIL-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              runId: runState.runId,
+              branchId: runState.getActiveBranchId(),
+              stageId: item.slot.nodeId as WorkflowStageId,
+              senderRole: item.profile.agentId as AgentRole,
+              category: isBudget
+                ? NotificationCategory.TOKEN_BUDGET_EXCEEDED
+                : NotificationCategory.STAGE_CONTRACT_FAILED,
+              title: isBudget
+                ? `【Token 预算熔断】${item.slot.slotName} 剩余预算不足`
+                : `【阶段契约失败】${item.slot.slotName} 自愈重试后仍未达标`,
+              message: errMsg,
+              relatedSnapshotId: `RETRY:${item.slot.nodeId}:${Date.now()}`,
+              requiresHumanAction: true,
+              actionOptions: [
+                {
+                  actionKey: 'RETRY_STAGE',
+                  label: '已排查原因，重试本节点',
+                  verdict: DecisionVerdict.APPROVE,
+                },
+              ],
+            }),
+          );
+          this.syncPersistenceState();
+          return runState;
+        }
+
+        const { slot, profile, worker, outcome } = item;
+        runState.recordTokenUsage(outcome.tokensConsumed);
+        const testTrace = [...(worker.getLastRuntimeResult()?.trace ?? [])]
+          .reverse()
+          .find(
+            (step) =>
+              step.toolName === 'mcp__mcp_local_sandbox__run_all_sandbox_tests' ||
+              step.toolName === 'mcp__mcp_local_sandbox__run_sandbox_test',
+          );
+        if (testTrace?.resultSummary) {
+          this.sandboxManager.recordExternalExecutionLog(
+            runState.runId,
+            runState.getActiveBranchId(),
+            testTrace.resultSummary,
+          );
+        }
+
+        // 检查是否触发运行期动态 Map-Reduce 扇出裂变
+        if (slot.fanOutConfig) {
+          const rawItems = outcome.artifact.payload[slot.fanOutConfig.itemsField];
+          if (Array.isArray(rawItems) && rawItems.length > 0) {
+            const spawned = runState.expandDynamicFanOut({
+              parentNodeId: slot.nodeId,
+              items: rawItems,
+            });
+            if (spawned.length > 0) {
+              this.eventBus.publishNotification(
+                new AgentUserNotification({
+                  notificationId: `NOTIF-FANOUT-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                  runId: runState.runId,
+                  branchId: runState.getActiveBranchId(),
+                  stageId: slot.nodeId as WorkflowStageId,
+                  senderRole: profile.agentId as AgentRole,
+                  category: NotificationCategory.STAGE_PROGRESS,
+                  title: `【动态并行裂变】${slot.slotName} 已动态生成 ${spawned.length} 个并行子任务`,
+                  message: `裂变子槽位：${spawned.join(', ')}，全部完成后自动汇入 ${slot.fanOutConfig.joinIntoNodeId}`,
+                  relatedSnapshotId: 'FANOUT',
+                  requiresHumanAction: false,
+                }),
+              );
+            }
+          }
+        }
+
+        // 检查蓝图声明的 NEGOTIATE 边
+        let negotiationEscalated = false;
+        let deadlockedTurn = null;
+        const negEdges = blueprint.edges.filter(
+          (e) => e.kind === 'NEGOTIATE' && e.fromNodeId === slot.nodeId,
+        );
+        for (const negEdge of negEdges) {
+          if (this.evaluateBlueprintEdgeCondition(negEdge, outcome.artifact)) {
+            const targetNode = nodeById.get(negEdge.toNodeId);
+            const targetAgentId = targetNode?.boundAgentId ?? negEdge.toNodeId;
+            const negResult = await this.negotiationMediator.mediateChallenge({
+              runId: runState.runId,
+              branchId: runState.getActiveBranchId(),
+              stageId: slot.nodeId as WorkflowStageId,
+              challengerRole: profile.agentId as AgentRole,
+              responderRole: targetAgentId as AgentRole,
+              initialChallengePoint: outcome.artifact.challengeNote ?? outcome.artifact.summary,
+              topic: negEdge.topic ?? `${slot.nodeId}_TO_${negEdge.toNodeId}`,
+              forceDeadlockToMaxTurns: runState.scenarioHints?.forceNegotiationDeadlock === true,
+            });
+            runState.recordTokenUsage(negResult.totalTokensConsumed);
+            negotiationEscalated = negResult.escalatedToSupervisor;
+            deadlockedTurn = negResult.latestTurn;
+          }
+        }
+
+        // 检查蓝图声明的 LOOP_BACK 自动打回边
+        const loopEdges = blueprint.edges.filter(
+          (e) => e.kind === 'LOOP_BACK' && e.fromNodeId === slot.nodeId,
+        );
+        let loopBackTarget: { nodeId: string; directive: string } | null = null;
+        for (const loopEdge of loopEdges) {
+          const loopKey = `LOOP_${loopEdge.fromNodeId}_TO_${loopEdge.toNodeId}`;
+          const maxLoops = loopEdge.maxLoops ?? MAX_AUTO_REPAIRS;
+          if (
+            this.evaluateBlueprintEdgeCondition(loopEdge, outcome.artifact) &&
+            runState.getAutoRepairCount(loopKey) < maxLoops
+          ) {
+            const round = runState.recordAutoRepair(loopKey);
+            loopBackTarget = {
+              nodeId: loopEdge.toNodeId,
+              directive: `[${slot.slotName} 自动打回第 ${round} 轮] ${outcome.artifact.summary}`,
+            };
+            break;
+          }
+        }
+
+        const forceHumanGate =
+          slot.gatePolicy.mode === 'FORCE_HUMAN_GATE' ||
+          slot.gatePolicy.lowRiskAction === 'BLOCK_FOR_HUMAN';
+        const riskVerdict = this.riskPipeline.evaluate(
+          new RiskEvaluationContext({
+            stageId: slot.nodeId as WorkflowStageId,
+            proposal: runState.proposal,
+            artifact: outcome.artifact,
+            scopeDiff: outcome.scopeDiffReport,
+            negotiationEscalated,
+            forceHumanGateForStage: forceHumanGate,
+          }),
+        );
+
+        const shouldBlockForHuman =
+          !loopBackTarget &&
+          (riskVerdict.gateAction === GateActionType.BLOCK_FOR_CONFLICT_ARBITRATION ||
+            riskVerdict.gateAction === GateActionType.BLOCK_FOR_HUMAN_VERIFICATION);
+
+        const parentSnapshot = runState.getLatestSnapshotOnActiveBranch();
+        const snapshot = new StageSnapshotMemento({
+          snapshotId: `SNAP-${slot.nodeId}-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          runId: runState.runId,
+          parentSnapshotId: parentSnapshot ? parentSnapshot.snapshotId : null,
+          branchId: runState.getActiveBranchId(),
+          stageId: slot.nodeId as WorkflowStageId,
+          agentRole: profile.agentId as AgentRole,
+          modelUsed: outcome.modelUsed,
+          artifact: outcome.artifact,
+          riskScore: riskVerdict.riskScore,
+          riskLevel: riskVerdict.riskLevel,
+          riskReasons: riskVerdict.reasons,
+          gateAction: riskVerdict.gateAction,
+          scopeDiffReport: outcome.scopeDiffReport,
+          cacheHit: outcome.cacheHit,
+          retryCount: outcome.retryCount,
+          tokensConsumed: outcome.tokensConsumed,
+          dialogueTurns: outcome.dialogueTurns,
+          initialState: shouldBlockForHuman
+            ? SnapshotLifecycleState.PENDING_HUMAN_GATE
+            : SnapshotLifecycleState.AUTO_APPROVED_LOW_RISK,
+        });
+        runState.appendSnapshot(snapshot);
+
+        if (loopBackTarget) {
+          const forkOutcome = this.forkBranchWithSandboxInheritance(
+            runState,
+            loopBackTarget.nodeId as WorkflowStageId,
+            loopBackTarget.directive,
+            true,
+          );
+          const targetAgentId = nodeById.get(loopBackTarget.nodeId)?.boundAgentId ?? undefined;
+          this.auditLedger.registerRejectionLesson(
+            loopBackTarget.nodeId as WorkflowStageId,
+            loopBackTarget.directive,
+            targetAgentId,
+          );
+          this.eventBus.publishNotification(
+            new AgentUserNotification({
+              notificationId: `NOTIF-LOOP-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              runId: runState.runId,
+              branchId: forkOutcome.newBranchId,
+              stageId: loopBackTarget.nodeId as WorkflowStageId,
+              senderRole: profile.agentId as AgentRole,
+              category: NotificationCategory.ROLLBACK_EXECUTED,
+              title: `【工作流自动打回】${slot.slotName} 退回至 ${nodeById.get(loopBackTarget.nodeId)?.slotName ?? loopBackTarget.nodeId}`,
+              message: loopBackTarget.directive,
+              relatedSnapshotId: forkOutcome.forkedFromParentSnapshotId ?? snapshot.snapshotId,
+              requiresHumanAction: false,
+            }),
+          );
+          triggeredLoopBack = true;
+          break;
+        }
+
+        if (shouldBlockForHuman) {
+          runState.setNodeStatus(slot.nodeId, 'PENDING_HUMAN_GATE');
+          anyPausedForHuman = true;
+          this.publishSnapshotGateEvent({
+            snapshot,
+            lifecycleState: SnapshotLifecycleState.PENDING_HUMAN_GATE,
+            headline: `岗位 [${slot.slotName}] 暂停等待人工签核（风险分 ${snapshot.riskScore}/100）`,
+          });
+          if (
+            riskVerdict.gateAction === GateActionType.BLOCK_FOR_CONFLICT_ARBITRATION &&
+            deadlockedTurn !== null
+          ) {
+            this.supervisorAgent.executeCommand(
+              new EscalateConflictToHumanCommand({
+                eventBus: this.eventBus,
+                snapshot,
+                deadlockedTurn,
+              }),
+            );
+          } else {
+            this.supervisorAgent.notifyHumanVerificationRequired(snapshot);
+          }
+        } else {
+          runState.setNodeStatus(slot.nodeId, 'COMPLETED');
+          this.auditLedger.recordDecision(
+            new HumanDecisionRecord({
+              decisionId: `DEC-AUTO-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+              runId: runState.runId,
+              snapshotId: snapshot.snapshotId,
+              branchId: snapshot.branchId,
+              stageId: snapshot.stageId,
+              reviewerActor: 'SYSTEM_RISK_POLICY_ENGINE (Low-Risk Auto-Pass)',
+              verdict: DecisionVerdict.AUTO_PASS_LOW_RISK,
+              comment: `岗位 [${slot.slotName}] 低风险自动放行并留存审计轨迹`,
+            }),
+          );
+          this.publishSnapshotGateEvent({
+            snapshot,
+            lifecycleState: SnapshotLifecycleState.AUTO_APPROVED_LOW_RISK,
+            headline: `岗位 [${slot.slotName}] 低风险自动放行`,
+          });
+          this.supervisorAgent.notifyLowRiskAutoPassed(snapshot);
+        }
+      }
+
+      if (triggeredLoopBack) {
+        this.syncPersistenceState();
+        continue;
+      }
+      if (anyPausedForHuman) {
+        runState.setStatus('PAUSED_AT_HUMAN_GATE');
+        break;
+      }
+    }
+
+    if (runState.areAllBlueprintNodesCompleted() && runState.getStatus() !== 'COMPLETED') {
+      runState.setStatus('COMPLETED');
+      this.onRunReachedTerminalState(runState);
+    }
+
+    this.syncPersistenceState();
+    return runState;
+  }
+
+  private forkBranchWithSandboxInheritance(
+    runState: WorkflowRunState,
+    targetStageId: WorkflowStageId,
+    directive: string,
+    appendIncrementalHint = false,
+  ): {
+    readonly newBranchId: string;
+    readonly previousBranchId: string;
+    readonly forkedFromParentSnapshotId: string | null;
+    readonly supersededSnapshotIds: ReadonlyArray<string>;
+    readonly copiedFiles: number;
+  } {
+    const previousBranchId = runState.getActiveBranchId();
+    const existingCount = this.sandboxManager.getWorkspaceSummary(runState.runId, previousBranchId)
+      .generatedFiles.length;
+    const effectiveDirective =
+      appendIncrementalHint && existingCount > 0
+        ? `${directive}\n【沙箱已继承上一分支的 ${existingCount} 个已有文件，请先调用 list_files 核对并仅做增量补齐/修复，严禁推倒重写全部已有模块】`
+        : directive;
+    const forkOutcome = runState.forkAndRollbackToStage(targetStageId, effectiveDirective);
+    const copiedFiles = this.sandboxManager.copyWorkspaceFiles(
+      runState.runId,
+      previousBranchId,
+      forkOutcome.newBranchId,
+    );
+    return {
+      ...forkOutcome,
+      copiedFiles,
+    };
   }
 
   /**
@@ -675,6 +1424,9 @@ export class WorkflowOrchestratorFacade {
     runId: string,
   ): Promise<WorkflowRunState> {
     const runState = this.stateEngine.getRunOrThrow(runId);
+    if (runState.getBlueprintSnapshot() !== null) {
+      return await this.continueBlueprintExecutionUnlocked(runState);
+    }
     let terminalHookFired = false;
 
     while (runState.getStatus() === 'RUNNING') {
@@ -751,10 +1503,10 @@ export class WorkflowOrchestratorFacade {
         historicalRejectionLessons: historicalLessons,
         humanFeedbackDirective: rollbackDirective,
         scenarioHints: runState.scenarioHints,
-        tokenBudgetRemaining: Math.max(
-          0,
-          runState.getTokenBudget() - runState.getTokensUsedTotal(),
-        ),
+        tokenBudgetRemaining:
+          runState.getTokenBudget() <= 0
+            ? -1
+            : Math.max(0, runState.getTokenBudget() - runState.getTokensUsedTotal()),
         dynamicContextNeeds,
         trimmedExternalContext,
       });
@@ -880,6 +1632,7 @@ export class WorkflowOrchestratorFacade {
         cacheHit: executionOutcome.cacheHit,
         retryCount: executionOutcome.retryCount,
         tokensConsumed: executionOutcome.tokensConsumed,
+        dialogueTurns: executionOutcome.dialogueTurns,
         initialState: shouldBlockForHuman
           ? SnapshotLifecycleState.PENDING_HUMAN_GATE
           : SnapshotLifecycleState.AUTO_APPROVED_LOW_RISK,
@@ -889,9 +1642,11 @@ export class WorkflowOrchestratorFacade {
 
       // B2：QA 修复闭环——协商一致后自动分叉回退 3b 重新编码（旧 QA 快照被 SUPERSEDED，指令入审计）
       if (autoRepairDirective !== null) {
-        const forkOutcome = runState.forkAndRollbackToStage(
+        const forkOutcome = this.forkBranchWithSandboxInheritance(
+          runState,
           WorkflowStageId.STAGE_3B_ENGINEER,
           autoRepairDirective,
+          true,
         );
         this.auditLedger.recordDecision(
           new HumanDecisionRecord({
@@ -1101,6 +1856,13 @@ export class WorkflowOrchestratorFacade {
    */
   public restoreFromPersistence(): { restored: boolean; runIds: string[]; warnings: string[] } {
     const persisted = this.persistenceRepo.loadPersistedSnapshot();
+    if (persisted) {
+      this.agentConfigStore.restoreSnapshot(persisted.agentProfiles);
+      this.skillRegistry.restoreSnapshot(persisted.skills);
+      this.kbEngine.restoreSnapshot(persisted.knowledgeBaseSnapshot);
+      this.blueprintStore.restoreSnapshot(persisted.workflowBlueprints);
+      this.playgroundService.restoreEvalReports(persisted.evalReports);
+    }
     const applyGovernanceConfig = (cfg: PersistedGovernanceConfig): void => {
       if (typeof cfg.maxNegotiationTurns === 'number') {
         this.negotiationMediator.setMaxNegotiationTurns(cfg.maxNegotiationTurns);
@@ -1192,7 +1954,17 @@ export class WorkflowOrchestratorFacade {
       },
       cacheTelemetry: this.cacheManager.getMetricsSnapshot(),
       intentTraces: this.fulfillmentTracker.getTraces().map((t) => t.toSerializableRecord()),
+      agentProfiles: this.agentConfigStore.exportSnapshot(),
+      skills: this.skillRegistry.exportSnapshot(),
+      knowledgeBaseSnapshot: this.kbEngine.exportSnapshot(),
+      workflowBlueprints: this.blueprintStore.exportSnapshot(),
+      evalReports: this.playgroundService.exportEvalReports(),
     });
+  }
+
+  /** Phase 5：供服务端 API 在配置变更（Agent / KB / Skill / Blueprint）后立即落盘 */
+  public persistFrameworkAssets(): void {
+    this.syncPersistenceState();
   }
 
   /**
@@ -1243,7 +2015,7 @@ export class WorkflowOrchestratorFacade {
     );
 
     if (status === 'ABORTED_TOKEN_BUDGET') {
-      const topUp = params.extraTokenBudget ?? Math.max(20000, runState.getTokenBudget());
+      const topUp = params.extraTokenBudget ?? Math.max(1_000_000, runState.getTokenBudget());
       runState.increaseTokenBudget(topUp);
     }
 
@@ -1392,11 +2164,28 @@ export class WorkflowOrchestratorFacade {
           reviewerActor: effectiveReviewerLabel,
         },
       });
+      if (runState.getBlueprintSnapshot() !== null) {
+        runState.setNodeStatus(String(snapshot.stageId), 'COMPLETED');
+        if (!runState.hasAnyPendingGateNode()) {
+          runState.setStatus('RUNNING');
+        }
+        return await this.continueBlueprintExecutionUnlocked(runState);
+      }
       runState.advanceToNextStage();
       return await this.continueExecutionUntilGateOrCompleteUnlocked(params.runId);
     }
 
-    // 若人工选择驳回（REJECT），自动委托总管 Agent 在当前阶段执行 Fork 回退重做
+    // 若人工选择驳回（REJECT），沉淀该 Agent 专属负向经验并触发 Fork 回退重做
+    const rejectedSlot = runState
+      .getBlueprintSnapshot()
+      ?.nodes.find((n) => n.nodeId === String(snapshot.stageId));
+    if (rejectedSlot?.boundAgentId) {
+      this.auditLedger.registerRejectionLesson(
+        snapshot.stageId,
+        `[${effectiveReviewerLabel} 驳回] ${params.comment}`,
+        rejectedSlot.boundAgentId,
+      );
+    }
     snapshot.transitionState(SnapshotLifecycleState.REJECTED);
     this.publishSnapshotGateEvent({
       snapshot,
@@ -1461,9 +2250,11 @@ export class WorkflowOrchestratorFacade {
       params.impersonatedByLabel,
     );
 
-    const forkOutcome = runState.forkAndRollbackToStage(
+    const forkOutcome = this.forkBranchWithSandboxInheritance(
+      runState,
       parsedDirective.targetStageId,
       parsedDirective.cleanInstruction,
+      true,
     );
 
     this.auditLedger.recordDecision(
@@ -1547,6 +2338,279 @@ export class WorkflowOrchestratorFacade {
   }
 
   /**
+   * PM 中心全上下文对话与一句话调度入口：
+   * - 人类可直接向 PM 提问项目进展、各同事产出、分歧原因与返工脉络；
+   * - 也可直接一句话指挥 PM 拍板放行或转交 PD/Engineer/TechLead/QA 修改重做。
+   */
+  public async chatWithPmCoordinator(params: {
+    runId: string;
+    message: string;
+    actorUserId?: string;
+    impersonatedByLabel?: string;
+  }): Promise<{
+    readonly userMessage: PmChatMessageRecord;
+    readonly pmReply: PmChatMessageRecord;
+    readonly actionTaken: 'NONE' | 'GATE_DECISION' | 'DISPATCH_ROLLBACK';
+    readonly stateChanged: boolean;
+  }> {
+    const cleanText = params.message.trim();
+    if (!cleanText) {
+      throw new Error('对 PM 的提问或指令不能为空');
+    }
+
+    const runState = this.stateEngine.getRunOrThrow(params.runId);
+    const user = this.rbacService.getUserOrDefault(params.actorUserId ?? 'user-admin-01');
+    const actorLabel = appendImpersonationAttribution(
+      `${user.displayName} (${user.jobTitle})`,
+      params.impersonatedByLabel,
+    );
+
+    const userMsg: PmChatMessageRecord = {
+      messageId: `PMCHAT-U-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      runId: runState.runId,
+      sender: 'USER',
+      actorLabel: user.displayName,
+      content: cleanText,
+      referencedNodeIds: [],
+      createdAtIso: new Date().toISOString(),
+    };
+    this.pmLedger.appendChatMessage(userMsg);
+
+    const pendingNotifs = this.eventBus
+      .getNotificationInbox(runState.runId)
+      .filter((n) => n.requiresHumanAction && !n.isResolved());
+    const activePending = pendingNotifs[0];
+
+    const lower = cleanText.toLowerCase();
+    const isQuestionForm =
+      /[?？]$/.test(cleanText) ||
+      /^(为什么|什么|怎么|哪|谁|目前|现在|帮我查|查看|总结|汇报|进展|情况)/.test(cleanText);
+
+    // 意图 1：直接拍板当前卡点（如「通过」「采纳方案一」「选方案二」「放行」）
+    const wantsOptionA =
+      /(采用|采纳|选|同意|拍板).*方案\s*[a一1]|方案\s*[a一1]\s*(通过|放行)/i.test(cleanText);
+    const wantsOptionB =
+      /(采用|采纳|选|同意|拍板).*方案\s*[b二2]|方案\s*[b二2]\s*(通过|放行)/i.test(cleanText);
+    const wantsApprove =
+      !isQuestionForm &&
+      (wantsOptionA ||
+        wantsOptionB ||
+        /^(通过|同意|放行|批准|确认通过|核验通过|可以继续|继续推进)/.test(cleanText));
+
+    if (wantsApprove && activePending && !activePending.relatedSnapshotId.startsWith('RETRY:')) {
+      const verdict = wantsOptionA
+        ? DecisionVerdict.ARBITRATE_OPTION_A
+        : wantsOptionB
+          ? DecisionVerdict.ARBITRATE_OPTION_B
+          : DecisionVerdict.APPROVE;
+      const verdictLabel = wantsOptionA ? '采纳方案一' : wantsOptionB ? '采纳方案二' : '确认通过';
+      try {
+        await this.submitHumanGateDecision({
+          runId: runState.runId,
+          snapshotId: activePending.relatedSnapshotId,
+          reviewerActor: actorLabel,
+          actorUserId: params.actorUserId,
+          verdict,
+          comment: `通过与产品经理对话确认：${cleanText}`,
+          impersonatedByLabel: params.impersonatedByLabel,
+        });
+        const updatedRun = this.stateEngine.getRunOrThrow(runState.runId);
+        const nodes = this.pmLedger.buildCoordinationNodes({
+          runState: updatedRun,
+          negotiationLogs: this.negotiationMediator.getNegotiationHistory(runState.runId),
+          humanDecisions: this.auditLedger.getHumanDecisions(runState.runId),
+          notifications: this.eventBus.getNotificationInbox(runState.runId),
+        });
+        const nextPending = this.eventBus
+          .getNotificationInbox(runState.runId)
+          .find((n) => n.requiresHumanAction && !n.isResolved());
+        const followUp =
+          updatedRun.getStatus() === 'COMPLETED'
+            ? '所有团队成员已经收齐并完成验收啦！'
+            : nextPending
+              ? `我已经把决定同步给下一位同事推进，前面还有一个新的事项等你审核确认。`
+              : `我已经把你的决定同步给团队继续推进。`;
+        const pmReply: PmChatMessageRecord = {
+          messageId: `PMCHAT-A-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          runId: runState.runId,
+          sender: 'PM_AGENT',
+          actorLabel: '陈工（产品经理）',
+          content: `收到！已按你的决定（${verdictLabel}）放行。${followUp}`,
+          actionSummary: `已确认：${verdictLabel}`,
+          referencedNodeIds: nodes.slice(-2).map((n) => n.nodeId),
+          referencedStageId: updatedRun.getCurrentStageId() ?? activePending.stageId,
+          createdAtIso: new Date().toISOString(),
+        };
+        this.pmLedger.appendChatMessage(pmReply);
+        return {
+          userMessage: userMsg,
+          pmReply,
+          actionTaken: 'GATE_DECISION',
+          stateChanged: true,
+        };
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : '执行确认失败';
+        const pmReply: PmChatMessageRecord = {
+          messageId: `PMCHAT-A-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          runId: runState.runId,
+          sender: 'PM_AGENT',
+          actorLabel: '陈工（产品经理）',
+          content: `我尝试帮你直接放行当前事项，但遇到了权限提醒：${reason}`,
+          referencedNodeIds: [],
+          referencedStageId: activePending.stageId,
+          createdAtIso: new Date().toISOString(),
+        };
+        this.pmLedger.appendChatMessage(pmReply);
+        return {
+          userMessage: userMsg,
+          pmReply,
+          actionTaken: 'NONE',
+          stateChanged: false,
+        };
+      }
+    }
+
+    // 意图 2：一句话让产品经理找设计师 / 工程师 / 架构师 / 测试师调整修改
+    const wantsDispatchRework =
+      /(回退|打回|重做|重新设计|重新编码|返工)/.test(cleanText) ||
+      (!isQuestionForm &&
+        /(让|找|通知|告诉|派给).*(pd|设计|林工|架构|赵工|工程|研发|刘工|qa|测试|孙工|改|调整)/i.test(
+          cleanText,
+        )) ||
+      (!isQuestionForm && /(把.*改成|改为.*重新)/.test(lower));
+
+    if (wantsDispatchRework) {
+      try {
+        await this.invokeSupervisorConversationalRollback({
+          runId: runState.runId,
+          humanActor: actorLabel,
+          actorUserId: params.actorUserId,
+          dialogueInstruction: cleanText,
+          impersonatedByLabel: params.impersonatedByLabel,
+        });
+        const updatedRun = this.stateEngine.getRunOrThrow(runState.runId);
+        const nodes = this.pmLedger.buildCoordinationNodes({
+          runState: updatedRun,
+          negotiationLogs: this.negotiationMediator.getNegotiationHistory(runState.runId),
+          humanDecisions: this.auditLedger.getHumanDecisions(runState.runId),
+          notifications: this.eventBus.getNotificationInbox(runState.runId),
+        });
+        const pmReply: PmChatMessageRecord = {
+          messageId: `PMCHAT-A-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          runId: runState.runId,
+          sender: 'PM_AGENT',
+          actorLabel: '陈工（产品经理）',
+          content: `明白！我已把你的修改意见转达给对应同事重新调整，之前的方案也已保留记录。你可以在左侧协作画面和下方交流记录里看到最新进展！`,
+          actionSummary: '已通知团队按新意见重新调整',
+          referencedNodeIds: nodes.slice(-3).map((n) => n.nodeId),
+          referencedStageId: updatedRun.getCurrentStageId() ?? undefined,
+          createdAtIso: new Date().toISOString(),
+        };
+        this.pmLedger.appendChatMessage(pmReply);
+        return {
+          userMessage: userMsg,
+          pmReply,
+          actionTaken: 'DISPATCH_ROLLBACK',
+          stateChanged: true,
+        };
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : '调度失败';
+        const pmReply: PmChatMessageRecord = {
+          messageId: `PMCHAT-A-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          runId: runState.runId,
+          sender: 'PM_AGENT',
+          actorLabel: '陈工（产品经理）',
+          content: `我准备把你的修改意见转达给团队调整，但遇到了校验提示：${reason}`,
+          referencedNodeIds: [],
+          createdAtIso: new Date().toISOString(),
+        };
+        this.pmLedger.appendChatMessage(pmReply);
+        return {
+          userMessage: userMsg,
+          pmReply,
+          actionTaken: 'NONE',
+          stateChanged: false,
+        };
+      }
+    }
+
+    // 意图 3：全上下文问答——PM 基于全量工作节点上下文直接回答
+    const negotiationLogs = this.negotiationMediator.getNegotiationHistory(runState.runId);
+    const humanDecisions = this.auditLedger.getHumanDecisions(runState.runId);
+    const notifications = this.eventBus.getNotificationInbox(runState.runId);
+    const nodes = this.pmLedger.buildCoordinationNodes({
+      runState,
+      negotiationLogs,
+      humanDecisions,
+      notifications,
+    });
+    const sandboxSummary = this.sandboxManager.getWorkspaceSummary(
+      runState.runId,
+      runState.getActiveBranchId(),
+    );
+    const sandboxFiles = sandboxSummary?.generatedFiles ?? [];
+
+    const offlineAnswer = this.pmLedger.buildGroundedOfflineReply({
+      question: cleanText,
+      runState,
+      nodes,
+      negotiationLogs,
+      humanDecisions,
+      notifications,
+      sandboxFiles,
+    });
+
+    let finalReplyText = offlineAnswer.replyText;
+    if (process.env.LITELLM_ENABLE_LIVE_HTTP === 'true') {
+      try {
+        const brief = this.pmLedger.buildPmContextBrief({
+          runState,
+          nodes,
+          negotiationLogs,
+          notifications,
+          sandboxFiles,
+        });
+        const recentHistory = this.pmLedger
+          .getChatHistory(runState.runId)
+          .slice(-6)
+          .map((m) => `${m.sender === 'USER' ? '用户' : 'PM'}: ${m.content}`)
+          .join('\n');
+        const llm = await this.modelRouter.invokeChatCompletion({
+          tier: ModelRoutingTier.HIGH_REASONING_HYBRID,
+          systemPrompt:
+            '你是本研发工作室的项目总协调官 PM（陈工）。你掌握了与 PD 设计师、架构师、工程师、QA、数据分析师之间的全部沟通记录与交付物。请用自然、温暖、简洁且专业的中文第一人称回答用户，严禁编造不存在的文件或结论。',
+          userPrompt: `【项目全量上下文】\n${brief}\n\n【近期对话】\n${recentHistory}\n\n【用户刚刚问】\n${cleanText}`,
+          fallbackContentGenerator: () => offlineAnswer.replyText,
+        });
+        if (llm.usedLiveGateway && llm.content.trim().length > 0) {
+          finalReplyText = llm.content.trim();
+        }
+      } catch {
+        // 离线或网关异常时使用 grounded 离线回答
+      }
+    }
+
+    const pmReply: PmChatMessageRecord = {
+      messageId: `PMCHAT-A-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      runId: runState.runId,
+      sender: 'PM_AGENT',
+      actorLabel: '陈工（产品经理）',
+      content: finalReplyText,
+      referencedNodeIds: offlineAnswer.referencedNodeIds,
+      referencedStageId: offlineAnswer.referencedStageId,
+      createdAtIso: new Date().toISOString(),
+    };
+    this.pmLedger.appendChatMessage(pmReply);
+
+    return {
+      userMessage: userMsg,
+      pmReply,
+      actionTaken: 'NONE',
+      stateChanged: false,
+    };
+  }
+
+  /**
    * 触发复盘与成本控制指标检测任务
    */
   public runRetrospectiveEvaluation(): RetrospectiveEvaluationReport {
@@ -1561,9 +2625,18 @@ export class WorkflowOrchestratorFacade {
     actorUserId = 'user-admin-01',
   ): Record<string, unknown> {
     const allRuns = this.stateEngine.getAllRuns();
-    const targetRun = runId ? this.stateEngine.getRunOrThrow(runId) : allRuns[allRuns.length - 1];
-
     const currentUser = this.rbacService.getUserOrDefault(actorUserId);
+    const visibleRuns = currentUser.isProjectAdmin()
+      ? allRuns
+      : allRuns.filter((r) => r.teamId === currentUser.teamId);
+
+    const requestedRun = runId ? this.stateEngine.getRunOrThrow(runId) : undefined;
+    const targetRun = requestedRun
+      ? currentUser.isProjectAdmin() || requestedRun.teamId === currentUser.teamId
+        ? requestedRun
+        : visibleRuns[visibleRuns.length - 1]
+      : visibleRuns[visibleRuns.length - 1];
+
     const stageAccessMatrix = this.rbacService.evaluateAllStagesForUser(currentUser.userId);
     const rbacContext = {
       currentUser: currentUser.toSerializableRecord(),
@@ -1573,7 +2646,7 @@ export class WorkflowOrchestratorFacade {
         this.rbacService.isCrossStageRollbackAllowedForSpecialists(),
     };
 
-    const allRunsList = allRuns.map((r) => ({
+    const allRunsList = visibleRuns.map((r) => ({
       runId: r.runId,
       title: r.proposal.title,
       summary: r.proposal.summary,
@@ -1581,6 +2654,8 @@ export class WorkflowOrchestratorFacade {
       activeBranchId: r.getActiveBranchId(),
       workflowTemplateId: r.workflowTemplateId,
       initiatorActor: r.initiatorActor,
+      teamId: r.teamId,
+      teamName: r.teamName,
       currentStageId: r.getCurrentStageId(),
       completedStagesCount: r.getActiveBranchSnapshots().length,
       totalStagesCount: r.getStagePipeline().length,
@@ -1612,6 +2687,8 @@ export class WorkflowOrchestratorFacade {
       return {
         hasActiveRun: false,
         stagePipelineOrder: this.dslConfig.getStageOrder(),
+        availableTeams: DEFAULT_PROJECT_TEAMS,
+        availablePlugins: this.pluginRegistry.listManifests(),
         rbacContext,
         allRunsList,
         workflowDslSummary,
@@ -1624,10 +2701,27 @@ export class WorkflowOrchestratorFacade {
       targetRun.runId,
       targetRun.getActiveBranchId(),
     );
+    const runNotifications = this.eventBus.getNotificationInbox(targetRun.runId);
+    const runNegotiationLogs = this.negotiationMediator.getNegotiationHistory(targetRun.runId);
+    const runHumanDecisions = this.auditLedger.getHumanDecisions(targetRun.runId);
+    const pmCoordinationNodes = this.pmLedger.buildCoordinationNodes({
+      runState: targetRun,
+      negotiationLogs: runNegotiationLogs,
+      humanDecisions: runHumanDecisions,
+      notifications: runNotifications,
+    });
+    const pmChatHistory = this.pmLedger.getChatHistory(targetRun.runId);
+    const agentDialogueThreads = this.buildAgentDialogueThreads(
+      targetRun,
+      runNegotiationLogs,
+      runHumanDecisions,
+      runNotifications,
+    );
 
     return {
       hasActiveRun: true,
       stagePipelineOrder: targetRun.getStagePipeline(),
+      availableTeams: DEFAULT_PROJECT_TEAMS,
       rbacContext,
       allRunsList,
       workflowDslSummary,
@@ -1638,7 +2732,11 @@ export class WorkflowOrchestratorFacade {
         title: targetRun.proposal.title,
         summary: targetRun.proposal.summary,
         initiatorActor: targetRun.initiatorActor,
+        teamId: targetRun.teamId,
+        teamName: targetRun.teamName,
         workflowTemplateId: targetRun.workflowTemplateId,
+        blueprintSnapshot: targetRun.getBlueprintSnapshot(),
+        nodeStates: targetRun.getNodeStatesRecord(),
         status: targetRun.getStatus(),
         activeBranchId: targetRun.getActiveBranchId(),
         branches: targetRun.getBranches(),
@@ -1650,7 +2748,7 @@ export class WorkflowOrchestratorFacade {
         involvesPermissionOrPayment: targetRun.proposal.involvesPermissionOrPayment,
         snapshots: targetRun.getAllSnapshots().map((s) => s.toSerializableRecord()),
       },
-      notifications: this.eventBus.getNotificationInbox(targetRun.runId).map((n) => ({
+      notifications: runNotifications.map((n) => ({
         notificationId: n.notificationId,
         runId: n.runId,
         branchId: n.branchId,
@@ -1668,12 +2766,276 @@ export class WorkflowOrchestratorFacade {
       })),
       liveInteractionStream: this.eventBus.getEventHistory(targetRun.runId).slice(-40).reverse(),
       liveInteractionStreamTotal: this.eventBus.getEventHistory(targetRun.runId).length,
-      negotiationLogs: this.negotiationMediator.getNegotiationHistory(targetRun.runId),
-      humanDecisions: this.auditLedger.getHumanDecisions(targetRun.runId),
+      negotiationLogs: runNegotiationLogs,
+      humanDecisions: runHumanDecisions,
       teamComments: this.getTeamComments(targetRun.runId),
       negativeExperienceRecords: this.auditLedger.ragEngine.getAllRecords(),
       auditTimeline: this.auditLedger.getAuditTimeline(targetRun.runId).slice(-40).reverse(),
+      pmCoordinationNodes,
+      pmChatHistory,
+      agentDialogueThreads,
       retrospectiveReport,
+      agentProfiles: this.agentConfigStore.listProfiles(),
+      availablePlugins: this.pluginRegistry.listManifests(),
+      workflowBlueprints: this.blueprintStore.listBlueprints(),
+      skillCatalog: this.skillRegistry.listSkills(),
+      knowledgeBases: this.kbEngine.listKnowledgeBases(),
     };
+  }
+
+  /**
+   * 聚合每个阶段完整的对话历史：总控派单 + Agent↔AI 提问与回复 + 同伴分歧协商 + 交付产出 + 人工拍板。
+   * 对升级前落盘的历史快照，会依据真实提案与产物数据忠实还原对应对话消息，确保不编造数据。
+   */
+  private buildAgentDialogueThreads(
+    runState: WorkflowRunState,
+    negotiationLogs: ReadonlyArray<NegotiationTurnRecord>,
+    humanDecisions: ReadonlyArray<HumanDecisionRecord>,
+    notifications: ReadonlyArray<AgentUserNotification>,
+  ): ReadonlyArray<Record<string, unknown>> {
+    const pipeline = runState.getStagePipeline();
+    const activeBranchId = runState.getActiveBranchId();
+    const allSnapshots = runState.getAllSnapshots();
+    const activeBranchSnaps = new Map<string, StageSnapshotMemento>();
+    for (const snap of allSnapshots) {
+      if (
+        snap.branchId === activeBranchId &&
+        snap.getState() !== SnapshotLifecycleState.SUPERSEDED
+      ) {
+        activeBranchSnaps.set(snap.stageId, snap);
+      }
+    }
+
+    const reqEntries = Object.entries(runState.proposal.requirementDescriptions ?? {});
+    const reqBlock =
+      reqEntries.length > 0
+        ? reqEntries.map(([id, desc]) => `• ${id}: ${desc}`).join('\n')
+        : runState.proposal.summary;
+
+    const blueprintNodes = runState.getBlueprintSnapshot()?.nodes ?? [];
+    const blueprintNodeById = new Map(blueprintNodes.map((n) => [n.nodeId, n]));
+
+    return pipeline.map((stageId, index) => {
+      const snap = activeBranchSnaps.get(stageId) ?? null;
+      const pendingNotif = notifications.find(
+        (n) => n.stageId === stageId && n.requiresHumanAction && !n.isResolved(),
+      );
+      const bpNode = blueprintNodeById.get(stageId);
+      const role =
+        snap?.agentRole ??
+        this.agentRegistry.get(stageId)?.role ??
+        bpNode?.boundAgentId ??
+        'SUPERVISOR_AGENT';
+
+      type DialogueMsg = {
+        readonly messageId: string;
+        readonly stageId: string;
+        readonly kind:
+          | 'SUPERVISOR_DISPATCH'
+          | 'AGENT_TO_AI'
+          | 'AI_TO_AGENT'
+          | 'CONTRACT_RETRY'
+          | 'CACHE_REUSE'
+          | 'PEER_NEGOTIATION'
+          | 'DELIVERABLE_SUBMIT'
+          | 'HUMAN_VERDICT';
+        readonly senderRole: string;
+        readonly receiverRole: string;
+        readonly senderLabel: string;
+        readonly headline: string;
+        readonly body: string;
+        readonly rawPayload?: string;
+        readonly modelUsed?: string;
+        readonly tokensConsumed?: number;
+        readonly usedLiveGateway?: boolean;
+        readonly snapshotId?: string;
+        readonly conflictPoint?: string;
+        readonly optionA?: string;
+        readonly optionB?: string;
+        readonly timestampIso: string;
+      };
+
+      const messages: DialogueMsg[] = [];
+
+      if (snap && snap.dialogueTurns.length > 0) {
+        for (const t of snap.dialogueTurns) {
+          messages.push({
+            messageId: t.turnId,
+            stageId,
+            kind: t.kind,
+            senderRole: t.senderRole,
+            receiverRole: t.receiverRole,
+            senderLabel: t.senderLabel,
+            headline: t.headline,
+            body: t.body,
+            rawPayload: t.rawPayload,
+            modelUsed: t.modelUsed,
+            tokensConsumed: t.tokensConsumed,
+            usedLiveGateway: t.usedLiveGateway,
+            timestampIso: t.timestampIso,
+          });
+        }
+      } else if (snap) {
+        const spec = STAGE_PROMPT_SPECS[stageId];
+        const prevStageId = index > 0 ? pipeline[index - 1] : null;
+        const prevSnap = prevStageId ? activeBranchSnaps.get(prevStageId) : null;
+        messages.push({
+          messageId: `HIST-DISP-${snap.snapshotId}`,
+          stageId,
+          kind: 'SUPERVISOR_DISPATCH',
+          senderRole: AgentRole.SUPERVISOR,
+          receiverRole: role,
+          senderLabel: '总控 Agent (陈工)',
+          headline: `总控 Agent 向 ${role} 派发第 ${index + 1} 步任务`,
+          body: [
+            `项目：《${runState.proposal.title}》`,
+            `核心需求：\n${reqBlock}`,
+            prevSnap
+              ? `上游输入：${prevSnap.artifact.contractType}（${prevSnap.artifact.summary}）`
+              : '上游输入：项目立项提案',
+          ].join('\n'),
+          timestampIso: snap.createdAtIso,
+        });
+
+        if (snap.cacheHit) {
+          messages.push({
+            messageId: `HIST-CACHE-${snap.snapshotId}`,
+            stageId,
+            kind: 'CACHE_REUSE',
+            senderRole: role,
+            receiverRole: 'CACHE_ENGINE',
+            senderLabel: String(role),
+            headline: '命中语义缓存，直接复用已验证方案',
+            body: snap.artifact.summary,
+            modelUsed: snap.modelUsed,
+            tokensConsumed: 0,
+            timestampIso: snap.createdAtIso,
+          });
+        } else {
+          const promptPreview = spec
+            ? `[System Prompt]\n${spec.systemPrompt}\n\n[Task Instruction]\n${spec.taskInstruction}`
+            : `项目：《${runState.proposal.title}》\n需求：\n${reqBlock}`;
+          messages.push({
+            messageId: `HIST-ASK-${snap.snapshotId}`,
+            stageId,
+            kind: 'AGENT_TO_AI',
+            senderRole: role,
+            receiverRole: 'AI_MODEL',
+            senderLabel: String(role),
+            headline: `向 AI (${snap.modelUsed}) 发送任务提示词`,
+            body: spec
+              ? `任务指令：${spec.taskInstruction}`
+              : `结合项目目标《${runState.proposal.title}》生成本阶段交付方案。`,
+            rawPayload: promptPreview.slice(0, 4000),
+            modelUsed: snap.modelUsed,
+            timestampIso: snap.createdAtIso,
+          });
+          const keyDecisions = (snap.artifact.keyDecisions ?? [])
+            .map((d) => `• ${d.decision}：${d.rationale}`)
+            .join('\n');
+          messages.push({
+            messageId: `HIST-ANS-${snap.snapshotId}`,
+            stageId,
+            kind: 'AI_TO_AGENT',
+            senderRole: 'AI_MODEL',
+            receiverRole: role,
+            senderLabel: `AI 模型 (${snap.modelUsed})`,
+            headline: `AI 返回结构化方案（消耗 ${snap.tokensConsumed} Tokens）`,
+            body: [
+              `核心结论：${snap.artifact.summary}`,
+              snap.artifact.agentRationale ? `推理依据：${snap.artifact.agentRationale}` : '',
+              keyDecisions ? `关键权衡：\n${keyDecisions}` : '',
+            ]
+              .filter(Boolean)
+              .join('\n'),
+            rawPayload: JSON.stringify(snap.artifact, null, 2).slice(0, 4000),
+            modelUsed: snap.modelUsed,
+            tokensConsumed: snap.tokensConsumed,
+            timestampIso: snap.createdAtIso,
+          });
+        }
+      }
+
+      // 附加该阶段同伴协商记录
+      const stageNegs = negotiationLogs.filter(
+        (n) =>
+          n.branchId === activeBranchId && (n.challengerRole === role || n.responderRole === role),
+      );
+      for (const neg of stageNegs) {
+        messages.push({
+          messageId: `NEG-${stageId}-${neg.negotiationId}-${neg.turnIndex}`,
+          stageId,
+          kind: 'PEER_NEGOTIATION',
+          senderRole: neg.challengerRole,
+          receiverRole: neg.responderRole,
+          senderLabel: `${neg.challengerRole} ↔ ${neg.responderRole}`,
+          headline: `第 ${neg.turnIndex}/${neg.maxTurnsAllowed} 轮协商${neg.consensusReached ? '（达成一致）' : neg.escalatedToSupervisor ? '（上报人工拍板）' : ''}`,
+          body: `${neg.challengePoint}\n回应：${neg.responseResolution}`,
+          conflictPoint: neg.challengePoint,
+          optionA: neg.optionAProposal,
+          optionB: neg.optionBProposal,
+          timestampIso: neg.createdAtIso,
+        });
+      }
+
+      // 附加该阶段交付产物卡片消息
+      if (snap) {
+        messages.push({
+          messageId: `DELIV-${snap.snapshotId}`,
+          stageId,
+          kind: 'DELIVERABLE_SUBMIT',
+          senderRole: role,
+          receiverRole: AgentRole.SUPERVISOR,
+          senderLabel: String(role),
+          headline: `已向总控提交「${snap.artifact.contractType}」交付物`,
+          body: snap.artifact.summary,
+          snapshotId: snap.snapshotId,
+          modelUsed: snap.modelUsed,
+          tokensConsumed: snap.tokensConsumed,
+          timestampIso: snap.createdAtIso,
+        });
+      }
+
+      // 附加该阶段的人类裁决消息
+      const stageDecisions = humanDecisions.filter(
+        (d) => d.stageId === stageId && d.branchId === activeBranchId,
+      );
+      for (const dec of stageDecisions) {
+        messages.push({
+          messageId: `DEC-${stageId}-${dec.decisionId}`,
+          stageId,
+          kind: 'HUMAN_VERDICT',
+          senderRole: 'HUMAN',
+          receiverRole: AgentRole.SUPERVISOR,
+          senderLabel: dec.reviewerActor,
+          headline: `确认结果：${dec.verdict}`,
+          body: dec.comment,
+          timestampIso: dec.createdAtIso,
+        });
+      }
+
+      const status = pendingNotif
+        ? 'waiting_human'
+        : snap &&
+            (snap.getState() === SnapshotLifecycleState.APPROVED ||
+              snap.getState() === SnapshotLifecycleState.AUTO_APPROVED_LOW_RISK)
+          ? 'completed'
+          : snap
+            ? 'active'
+            : runState.getCurrentStageId() === stageId
+              ? 'active'
+              : 'pending';
+
+      return {
+        stageId,
+        branchId: activeBranchId,
+        snapshotId: snap?.snapshotId,
+        agentRole: role,
+        status,
+        modelUsed: snap?.modelUsed,
+        tokensConsumed: snap?.tokensConsumed ?? 0,
+        messages,
+      };
+    });
   }
 }

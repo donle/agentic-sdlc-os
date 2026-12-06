@@ -13,8 +13,19 @@
 
 import { type IDomainArtifactContract, ProjectProposalContract } from '../domain/contracts.ts';
 import { SnapshotLifecycleState, WorkflowStageId } from '../domain/enums.ts';
+import { resolveTeamMeta } from '../domain/rbac.ts';
 import { StageSnapshotMemento } from '../domain/models.ts';
 import type { ScenarioHints } from '../domain/scenario.ts';
+import {
+  DEFAULT_WORKFLOW_TOKEN_BUDGET,
+  getDirectUpstreamNodeIds,
+  getDownstreamClosure,
+  resolveDefaultTokenBudgetLimit,
+  type WorkflowBlueprint,
+} from '../domain/workflowBlueprint.ts';
+
+export type DagNodeExecutionStatus =
+  'PENDING' | 'RUNNING' | 'PENDING_HUMAN_GATE' | 'COMPLETED' | 'SUPERSEDED';
 
 export const STANDARD_STAGE_PIPELINE: ReadonlyArray<WorkflowStageId> = [
   WorkflowStageId.STAGE_1_PM,
@@ -33,11 +44,16 @@ export class WorkflowRunState {
   public readonly proposal: ProjectProposalContract;
   public readonly initiatorActor: string;
   public readonly createdByUserId?: string;
+  public readonly teamId: string;
+  public readonly teamName: string;
   public readonly workflowTemplateId: string;
   public readonly createdAtIso: string;
   /** 演示/测试场景开关（运行元数据，见 domain/scenario.ts，不属于提案契约） */
   public readonly scenarioHints: ScenarioHints;
-  private readonly stagePipeline: ReadonlyArray<WorkflowStageId>;
+  /** Phase 4：可选固化的自定义工作流蓝图快照（非 null 时启用真 DAG 调度、动态裂变与运行期重规划） */
+  private blueprintSnapshot: WorkflowBlueprint | null;
+  private readonly nodeStates = new Map<string, DagNodeExecutionStatus>();
+  private stagePipeline: WorkflowStageId[];
   private activeBranchId: string;
   private branchCounter: number;
   private currentStageIndex: number;
@@ -53,8 +69,11 @@ export class WorkflowRunState {
     proposal: ProjectProposalContract;
     initiatorActor: string;
     createdByUserId?: string;
+    teamId?: string;
+    teamName?: string;
     stagePipeline?: ReadonlyArray<WorkflowStageId>;
     workflowTemplateId?: string;
+    blueprintSnapshot?: WorkflowBlueprint | null;
     createdAtIso?: string;
     scenarioHints?: ScenarioHints;
     tokenBudget?: number;
@@ -63,16 +82,30 @@ export class WorkflowRunState {
     this.proposal = params.proposal;
     this.initiatorActor = params.initiatorActor;
     this.createdByUserId = params.createdByUserId;
-    this.workflowTemplateId = params.workflowTemplateId ?? 'enterprise_standard_sdlc_v1';
+    const team = resolveTeamMeta(params.teamId, params.teamName);
+    this.teamId = team.teamId;
+    this.teamName = team.teamName;
+    this.blueprintSnapshot = params.blueprintSnapshot ?? null;
+    this.workflowTemplateId =
+      params.workflowTemplateId ??
+      params.blueprintSnapshot?.blueprintId ??
+      'enterprise_standard_sdlc_v1';
     this.createdAtIso = params.createdAtIso ?? new Date().toISOString();
     this.scenarioHints = params.scenarioHints ?? {};
     this.tokenBudget =
       typeof params.tokenBudget === 'number' && Number.isFinite(params.tokenBudget)
         ? Math.floor(params.tokenBudget)
-        : 120000;
+        : resolveDefaultTokenBudgetLimit(DEFAULT_WORKFLOW_TOKEN_BUDGET);
     this.stagePipeline = params.stagePipeline
       ? [...params.stagePipeline]
-      : [...STANDARD_STAGE_PIPELINE];
+      : params.blueprintSnapshot
+        ? params.blueprintSnapshot.nodes.map((n) => n.nodeId as WorkflowStageId)
+        : [...STANDARD_STAGE_PIPELINE];
+    if (this.blueprintSnapshot) {
+      for (const node of this.blueprintSnapshot.nodes) {
+        this.nodeStates.set(node.nodeId, 'PENDING');
+      }
+    }
     this.activeBranchId = 'branch-v1-main';
     this.branchCounter = 1;
     this.currentStageIndex = 0;
@@ -84,6 +117,203 @@ export class WorkflowRunState {
 
   public getStagePipeline(): ReadonlyArray<WorkflowStageId> {
     return [...this.stagePipeline];
+  }
+
+  public getBlueprintSnapshot(): WorkflowBlueprint | null {
+    return this.blueprintSnapshot;
+  }
+
+  public getNodeStatus(nodeId: string): DagNodeExecutionStatus {
+    return this.nodeStates.get(nodeId) ?? 'PENDING';
+  }
+
+  public setNodeStatus(nodeId: string, status: DagNodeExecutionStatus): void {
+    this.nodeStates.set(nodeId, status);
+  }
+
+  public getNodeStatesRecord(): Record<string, DagNodeExecutionStatus> {
+    const out: Record<string, DagNodeExecutionStatus> = {};
+    for (const [k, v] of this.nodeStates.entries()) {
+      out[k] = v;
+    }
+    return out;
+  }
+
+  /**
+   * Phase 4 真 DAG 调度：返回所有前置依赖节点均已 COMPLETED 的待执行节点（支持同层并行扇出）
+   */
+  public getReadyNodeIds(): ReadonlyArray<string> {
+    if (!this.blueprintSnapshot) {
+      const curr = this.getCurrentStageId();
+      return curr ? [curr] : [];
+    }
+    const ready: string[] = [];
+    for (const node of this.blueprintSnapshot.nodes) {
+      if ((this.nodeStates.get(node.nodeId) ?? 'PENDING') !== 'PENDING') {
+        continue;
+      }
+      const upstreamIds = getDirectUpstreamNodeIds(this.blueprintSnapshot, node.nodeId);
+      const allUpstreamDone = upstreamIds.every((uid) => this.nodeStates.get(uid) === 'COMPLETED');
+      if (allUpstreamDone) {
+        ready.push(node.nodeId);
+      }
+    }
+    return ready;
+  }
+
+  public areAllBlueprintNodesCompleted(): boolean {
+    if (!this.blueprintSnapshot) {
+      return this.currentStageIndex >= this.stagePipeline.length;
+    }
+    return this.blueprintSnapshot.nodes.every((n) => this.nodeStates.get(n.nodeId) === 'COMPLETED');
+  }
+
+  public hasAnyPendingGateNode(): boolean {
+    if (!this.blueprintSnapshot) {
+      return this.runStatus === 'PAUSED_AT_HUMAN_GATE';
+    }
+    return this.blueprintSnapshot.nodes.some(
+      (n) => this.nodeStates.get(n.nodeId) === 'PENDING_HUMAN_GATE',
+    );
+  }
+
+  /**
+   * 自我编排 — 运行期动态 Map-Reduce 扇出裂变：
+   * 当父节点产出 subtasks 数组且配置了 `fanOutConfig` 时，动态创建并行子节点并汇入 `joinIntoNodeId`。
+   */
+  public expandDynamicFanOut(params: {
+    parentNodeId: string;
+    items: ReadonlyArray<unknown>;
+  }): ReadonlyArray<string> {
+    if (!this.blueprintSnapshot) {
+      return [];
+    }
+    const parentNode = this.blueprintSnapshot.nodes.find((n) => n.nodeId === params.parentNodeId);
+    const cfg = parentNode?.fanOutConfig;
+    if (!parentNode || !cfg || params.items.length === 0) {
+      return [];
+    }
+    const maxItems = Math.max(1, Math.min(cfg.maxFanOut ?? 8, params.items.length));
+    const existingIds = new Set(this.blueprintSnapshot.nodes.map((n) => n.nodeId));
+    const spawnedIds: string[] = [];
+    const nextNodes = [...this.blueprintSnapshot.nodes];
+    const nextEdges = [...this.blueprintSnapshot.edges];
+
+    // 若原本存在 parent -> join 直连依赖边，移除之，改为 parent -> spawned_i -> join
+    const filteredEdges = nextEdges.filter(
+      (e) =>
+        !(
+          (e.kind === 'SEQUENCE' || e.kind === 'DELEGATE') &&
+          e.fromNodeId === params.parentNodeId &&
+          e.toNodeId === cfg.joinIntoNodeId
+        ),
+    );
+
+    for (let i = 0; i < maxItems; i += 1) {
+      const childId = `${params.parentNodeId}__SUB_${i + 1}`;
+      if (existingIds.has(childId)) {
+        continue;
+      }
+      const rawItem = params.items[i];
+      const itemLabel =
+        typeof rawItem === 'string'
+          ? rawItem
+          : rawItem && typeof rawItem === 'object'
+            ? String(
+                (rawItem as Record<string, unknown>).title ??
+                  (rawItem as Record<string, unknown>).name ??
+                  JSON.stringify(rawItem).slice(0, 80),
+              )
+            : String(rawItem);
+
+      nextNodes.push({
+        nodeId: childId,
+        slotName: `${cfg.childSlotNamePrefix} #${i + 1}: ${itemLabel.slice(0, 24)}`,
+        responsibilityPrompt: `${cfg.childResponsibilityPrompt}\n【动态分派子任务 #${i + 1}】：${typeof rawItem === 'string' ? rawItem : JSON.stringify(rawItem)}`,
+        boundAgentId: cfg.childBoundAgentId,
+        gatePolicy: {
+          mode: 'RISK_BASED',
+          lowRiskAction: 'AUTO_PASS_WITH_AUDIT',
+          highRiskAction: 'BLOCK_FOR_HUMAN',
+          ownerRole: parentNode.gatePolicy.ownerRole,
+        },
+      });
+      filteredEdges.push({
+        edgeId: `fanout_delegate_${childId}`,
+        fromNodeId: params.parentNodeId,
+        toNodeId: childId,
+        kind: 'DELEGATE',
+      });
+      filteredEdges.push({
+        edgeId: `fanout_join_${childId}`,
+        fromNodeId: childId,
+        toNodeId: cfg.joinIntoNodeId,
+        kind: 'SEQUENCE',
+      });
+      this.nodeStates.set(childId, 'PENDING');
+      this.stagePipeline.push(childId as WorkflowStageId);
+      spawnedIds.push(childId);
+    }
+
+    if (spawnedIds.length > 0) {
+      this.blueprintSnapshot = {
+        ...this.blueprintSnapshot,
+        version: this.blueprintSnapshot.version + 1,
+        nodes: nextNodes,
+        edges: filteredEdges,
+        updatedAtIso: new Date().toISOString(),
+      };
+    }
+    return spawnedIds;
+  }
+
+  /**
+   * 自我编排 — 运行期动态重规划（在指定节点前动态插入新岗位槽位，重连依赖边）
+   */
+  public replanInsertNodeBefore(params: {
+    beforeNodeId: string;
+    newNode: import('../domain/workflowBlueprint.ts').WorkflowSlotNode;
+  }): WorkflowBlueprint {
+    if (!this.blueprintSnapshot) {
+      throw new Error('仅自定义蓝图运行支持运行期动态重规划插槽');
+    }
+    const targetExists = this.blueprintSnapshot.nodes.some((n) => n.nodeId === params.beforeNodeId);
+    if (!targetExists) {
+      throw new Error(`重规划目标节点 [${params.beforeNodeId}] 不存在`);
+    }
+    if (this.blueprintSnapshot.nodes.some((n) => n.nodeId === params.newNode.nodeId)) {
+      throw new Error(`重规划新节点 [${params.newNode.nodeId}] 已存在`);
+    }
+
+    const updatedEdges = this.blueprintSnapshot.edges.map((e) => {
+      if ((e.kind === 'SEQUENCE' || e.kind === 'DELEGATE') && e.toNodeId === params.beforeNodeId) {
+        return { ...e, toNodeId: params.newNode.nodeId };
+      }
+      return e;
+    });
+    updatedEdges.push({
+      edgeId: `replan_edge_${params.newNode.nodeId}_to_${params.beforeNodeId}`,
+      fromNodeId: params.newNode.nodeId,
+      toNodeId: params.beforeNodeId,
+      kind: 'SEQUENCE',
+    });
+
+    const nextNodes = [...this.blueprintSnapshot.nodes, params.newNode];
+    this.nodeStates.set(params.newNode.nodeId, 'PENDING');
+    const idx = this.stagePipeline.indexOf(params.beforeNodeId as WorkflowStageId);
+    if (idx >= 0) {
+      this.stagePipeline.splice(idx, 0, params.newNode.nodeId as WorkflowStageId);
+    } else {
+      this.stagePipeline.push(params.newNode.nodeId as WorkflowStageId);
+    }
+    this.blueprintSnapshot = {
+      ...this.blueprintSnapshot,
+      version: this.blueprintSnapshot.version + 1,
+      nodes: nextNodes,
+      edges: updatedEdges,
+      updatedAtIso: new Date().toISOString(),
+    };
+    return this.blueprintSnapshot;
   }
 
   public getActiveBranchId(): string {
@@ -99,6 +329,19 @@ export class WorkflowRunState {
   }
 
   public getCurrentStageId(): WorkflowStageId | null {
+    if (this.blueprintSnapshot) {
+      const pendingGate = this.blueprintSnapshot.nodes.find(
+        (n) => this.nodeStates.get(n.nodeId) === 'PENDING_HUMAN_GATE',
+      );
+      if (pendingGate) {
+        return pendingGate.nodeId as WorkflowStageId;
+      }
+      const ready = this.getReadyNodeIds();
+      if (ready.length > 0) {
+        return ready[0] as WorkflowStageId;
+      }
+      return null;
+    }
     if (this.currentStageIndex >= this.stagePipeline.length) {
       return null;
     }
@@ -273,10 +516,16 @@ export class WorkflowRunState {
 
     const supersededSnapshotIds: string[] = [];
     const upstreamApprovedToCarryOver: StageSnapshotMemento[] = [];
+    const affectedNodes = this.blueprintSnapshot
+      ? getDownstreamClosure(this.blueprintSnapshot, String(targetStageId))
+      : null;
 
     for (const snap of currentBranchSnaps) {
       const snapStageIndex = this.stagePipeline.indexOf(snap.stageId);
-      if (snapStageIndex >= targetIndex) {
+      const isAffected = affectedNodes
+        ? affectedNodes.has(String(snap.stageId))
+        : snapStageIndex >= targetIndex;
+      if (isAffected) {
         if (snap.getState() !== SnapshotLifecycleState.SUPERSEDED) {
           snap.transitionState(SnapshotLifecycleState.SUPERSEDED);
           supersededSnapshotIds.push(snap.snapshotId);
@@ -289,6 +538,12 @@ export class WorkflowRunState {
       }
     }
 
+    if (this.blueprintSnapshot && affectedNodes) {
+      for (const nodeId of affectedNodes) {
+        this.nodeStates.set(nodeId, 'PENDING');
+      }
+    }
+
     this.branchCounter += 1;
     const newBranchId = `branch-v${this.branchCounter}-rollback-${targetStageId}`;
     this.activeBranchId = newBranchId;
@@ -297,6 +552,9 @@ export class WorkflowRunState {
     // 将目标阶段之前的干净上游快照挂载到新分支，构建完整 DAG 拓扑链
     let lastParentId: string | null = null;
     for (const upstreamSnap of upstreamApprovedToCarryOver) {
+      const inheritedModel = upstreamSnap.modelUsed.endsWith(' (Inherited-Snapshot)')
+        ? upstreamSnap.modelUsed
+        : `${upstreamSnap.modelUsed} (Inherited-Snapshot)`;
       const inheritedSnap: StageSnapshotMemento = new StageSnapshotMemento({
         snapshotId: `${upstreamSnap.snapshotId}-fork-v${this.branchCounter}`,
         runId: this.runId,
@@ -304,7 +562,7 @@ export class WorkflowRunState {
         branchId: newBranchId,
         stageId: upstreamSnap.stageId,
         agentRole: upstreamSnap.agentRole,
-        modelUsed: `${upstreamSnap.modelUsed} (Inherited-Snapshot)`,
+        modelUsed: inheritedModel,
         artifact: upstreamSnap.artifact,
         riskScore: upstreamSnap.riskScore,
         riskLevel: upstreamSnap.riskLevel,
@@ -314,6 +572,7 @@ export class WorkflowRunState {
         cacheHit: true,
         retryCount: 0,
         tokensConsumed: 0,
+        dialogueTurns: upstreamSnap.dialogueTurns,
         initialState: upstreamSnap.getState(),
       });
       this.allSnapshots.push(inheritedSnap);
@@ -345,8 +604,11 @@ export class DagWorkflowStateEngine {
     proposal: ProjectProposalContract;
     initiatorActor: string;
     createdByUserId?: string;
+    teamId?: string;
+    teamName?: string;
     stagePipeline?: ReadonlyArray<WorkflowStageId>;
     workflowTemplateId?: string;
+    blueprintSnapshot?: WorkflowBlueprint | null;
     scenarioHints?: ScenarioHints;
     tokenBudget?: number;
   }): WorkflowRunState {

@@ -11,7 +11,10 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
+import type { AgentEvalReport, AgentProfile, SkillDefinition } from '../domain/agentProfile.ts';
 import { HumanDecisionRecord, NegotiationTurnRecord } from '../domain/models.ts';
+import type { WorkflowBlueprint } from '../domain/workflowBlueprint.ts';
+import type { PersistedKnowledgeBaseSnapshot } from '../agents/knowledge/AgentKnowledgeBaseEngine.ts';
 import type { PersistedCacheTelemetrySnapshot } from '../telemetry/PromptCacheManager.ts';
 import type { WorkflowRunState } from './DagWorkflowStateEngine.ts';
 import type { AuditTrailEntry } from './ImmutableAuditLedger.ts';
@@ -34,6 +37,8 @@ export interface PersistedRunRecord {
   readonly status: string;
   readonly initiatorActor: string;
   readonly createdByUserId?: string;
+  readonly teamId?: string;
+  readonly teamName?: string;
   readonly createdAtIso: string;
   /** D1：完整重建运行状态机所需字段 */
   readonly proposal: Record<string, unknown>;
@@ -47,6 +52,8 @@ export interface PersistedRunRecord {
   readonly scenarioHints: Record<string, boolean>;
   /** AUDIT-9：各修复闭环的已尝试次数（防重启后清零绕过上限） */
   readonly autoRepairCounts?: Readonly<Record<string, number>>;
+  /** Phase 4/6：持久化冻结蓝图快照（重启后保持自定义节点名与人设映射） */
+  readonly blueprintSnapshot?: WorkflowBlueprint | null;
 }
 
 export interface PersistenceDriver {
@@ -75,6 +82,12 @@ export interface PersistedLedgerSnapshot {
   readonly governanceConfig?: PersistedGovernanceConfig;
   readonly cacheTelemetry?: PersistedCacheTelemetry;
   readonly intentTraces?: ReadonlyArray<Record<string, unknown>>;
+  /** Phase 5：独立 Agent 资产、渐进式 Skill、正向知识库、自定义工作流蓝图与评测报告 */
+  readonly agentProfiles?: ReadonlyArray<AgentProfile>;
+  readonly skills?: ReadonlyArray<SkillDefinition>;
+  readonly knowledgeBaseSnapshot?: PersistedKnowledgeBaseSnapshot;
+  readonly workflowBlueprints?: ReadonlyArray<WorkflowBlueprint>;
+  readonly evalReports?: Readonly<Record<string, AgentEvalReport>>;
 }
 
 export class PersistenceRepository {
@@ -163,6 +176,11 @@ export class PersistenceRepository {
     governanceConfig?: PersistedGovernanceConfig;
     cacheTelemetry?: PersistedCacheTelemetry;
     intentTraces?: ReadonlyArray<Record<string, unknown>>;
+    agentProfiles?: ReadonlyArray<AgentProfile>;
+    skills?: ReadonlyArray<SkillDefinition>;
+    knowledgeBaseSnapshot?: PersistedKnowledgeBaseSnapshot;
+    workflowBlueprints?: ReadonlyArray<WorkflowBlueprint>;
+    evalReports?: Readonly<Record<string, AgentEvalReport>>;
   }): PersistedLedgerSnapshot {
     this.ensureStorageDirectory();
     this.lastSyncedAtIso = new Date().toISOString();
@@ -180,6 +198,8 @@ export class PersistenceRepository {
         status: r.getStatus(),
         initiatorActor: r.initiatorActor,
         ...(r.createdByUserId ? { createdByUserId: r.createdByUserId } : {}),
+        teamId: r.teamId,
+        teamName: r.teamName,
         createdAtIso: r.createdAtIso,
         proposal: r.proposal.toSerializableRecord(),
         stagePipeline: [...r.getStagePipeline()],
@@ -190,6 +210,7 @@ export class PersistenceRepository {
         tokenBudget: r.getTokenBudget(),
         scenarioHints: { ...r.scenarioHints },
         autoRepairCounts: r.getAutoRepairCountsRecord(),
+        ...(r.getBlueprintSnapshot() ? { blueprintSnapshot: r.getBlueprintSnapshot() } : {}),
       };
     });
 
@@ -208,6 +229,13 @@ export class PersistenceRepository {
       ...(params.governanceConfig ? { governanceConfig: { ...params.governanceConfig } } : {}),
       ...(params.cacheTelemetry ? { cacheTelemetry: { ...params.cacheTelemetry } } : {}),
       ...(params.intentTraces ? { intentTraces: [...params.intentTraces] } : {}),
+      ...(params.agentProfiles ? { agentProfiles: [...params.agentProfiles] } : {}),
+      ...(params.skills ? { skills: [...params.skills] } : {}),
+      ...(params.knowledgeBaseSnapshot
+        ? { knowledgeBaseSnapshot: params.knowledgeBaseSnapshot }
+        : {}),
+      ...(params.workflowBlueprints ? { workflowBlueprints: [...params.workflowBlueprints] } : {}),
+      ...(params.evalReports ? { evalReports: { ...params.evalReports } } : {}),
     };
 
     fs.writeFileSync(this.snapshotFilePath, JSON.stringify(payload, null, 2), 'utf-8');

@@ -180,8 +180,8 @@ export class ImmutableAuditLedger implements IWorkflowEventObserver {
     }
   }
 
-  public registerRejectionLesson(stageId: WorkflowStageId, lesson: string): void {
-    const ragRecord = this.ragEngine.ingestRejectionLesson(stageId, lesson);
+  public registerRejectionLesson(stageId: WorkflowStageId, lesson: string, agentId?: string): void {
+    const ragRecord = this.ragEngine.ingestRejectionLesson(stageId, lesson, agentId);
     const existing = this.rejectedLessonsByStage.get(stageId) ?? [];
     existing.push(ragRecord.desensitizedLesson);
     this.rejectedLessonsByStage.set(stageId, existing);
@@ -191,10 +191,12 @@ export class ImmutableAuditLedger implements IWorkflowEventObserver {
     stageId: WorkflowStageId,
     queryText?: string,
     topK = 5,
+    agentId?: string,
   ): Promise<ReadonlyArray<string>> {
     if (queryText && queryText.trim().length > 0) {
       const retrieved = await this.ragEngine.retrieveTopKSimilarLessons({
         stageId,
+        agentId,
         queryText,
         topK,
       });

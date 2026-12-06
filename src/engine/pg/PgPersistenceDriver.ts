@@ -12,6 +12,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 
 import type { WorkflowStageId } from '../../domain/enums.ts';
+import { DEFAULT_WORKFLOW_TOKEN_BUDGET } from '../../domain/workflowBlueprint.ts';
 import { HumanDecisionRecord, NegotiationTurnRecord } from '../../domain/models.ts';
 import type { NegativeExperienceVectorRecord } from '../NegativeExperienceRagEngine.ts';
 import type {
@@ -142,7 +143,7 @@ export function buildPgUpsertSql(
         autoRepairCounts: run.autoRepairCounts ?? {},
       }),
     );
-    const tokenBudget = safeInt(run.tokenBudget, 120000);
+    const tokenBudget = safeInt(run.tokenBudget, DEFAULT_WORKFLOW_TOKEN_BUDGET);
     const tokenUsed = safeInt(run.tokensUsedTotal, 0);
     const createdByUserIdSql = run.createdByUserId
       ? `(SELECT id FROM users WHERE id = '${escapeSql(run.createdByUserId)}')`
@@ -856,7 +857,10 @@ export class PgPersistenceDriver implements PersistenceDriver {
           ? (yamlMeta.branchHistory as string[])
           : [activeBranchId],
         tokensUsedTotal: safeInt(row.token_used, 0),
-        tokenBudget: safeInt(row.token_budget, 120000),
+        tokenBudget:
+          row.token_budget === null || row.token_budget === undefined
+            ? DEFAULT_WORKFLOW_TOKEN_BUDGET
+            : safeInt(row.token_budget, DEFAULT_WORKFLOW_TOKEN_BUDGET),
         scenarioHints:
           yamlMeta.scenarioHints && typeof yamlMeta.scenarioHints === 'object'
             ? (yamlMeta.scenarioHints as Record<string, boolean>)
