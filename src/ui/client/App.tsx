@@ -27,6 +27,8 @@ import { derivePerspective } from './lib/perspective.ts';
 import { AdminGovernanceView } from './views/AdminGovernanceView.tsx';
 import { AgentDialogueView } from './views/AgentDialogueView.tsx';
 import { AgentStudioView } from './views/AgentStudioView.tsx';
+import { MarketplaceView } from './views/MarketplaceView.tsx';
+import { PublicHomeView } from './views/PublicHomeView.tsx';
 import { AuditRagView } from './views/AuditRagView.tsx';
 import { ComponentGalleryView } from './views/ComponentGalleryView.tsx';
 import { DagSupervisorView } from './views/DagSupervisorView.tsx';
@@ -139,22 +141,8 @@ export function App() {
           return;
         }
         apiClient.setSessionAuthenticated(false);
-        try {
-          const fallbackState = await apiClient.fetchDashboardState();
-          if (!cancelled) {
-            setAuthMode('demo_mode');
-            applyState(fallbackState);
-          }
-        } catch (err) {
-          if (cancelled) {
-            return;
-          }
-          if (err instanceof ApiHttpError && err.mustChangePassword) {
-            setMustChangePassword(true);
-            setAuthMode('authenticated');
-          } else {
-            setAuthMode('unauthenticated');
-          }
+        if (!cancelled) {
+          setAuthMode('unauthenticated');
         }
       }
     };
@@ -302,15 +290,9 @@ export function App() {
     setMustChangePassword(false);
     setPasswordModalOpen(false);
     setSseConnected(false);
-    try {
-      const demoState = await apiClient.fetchDashboardState();
-      setAuthMode('demo_mode');
-      applyState(demoState);
-    } catch {
-      setState(null);
-      setAuthMode('unauthenticated');
-    }
-  }, [applyState]);
+    setState(null);
+    setAuthMode('unauthenticated');
+  }, []);
 
   const handlePasswordChanged = useCallback(async () => {
     setMustChangePassword(false);
@@ -421,12 +403,21 @@ export function App() {
     );
   }
 
-  if (authMode === 'unauthenticated' || loginModalOpen) {
+  if (authMode === 'unauthenticated') {
+    return (
+      <PublicHomeView
+        apiClient={apiClient}
+        onLoginSuccess={(user) => void handleLoginSuccess(user)}
+      />
+    );
+  }
+
+  if (loginModalOpen) {
     return (
       <LoginView
         apiClient={apiClient}
         onLoginSuccess={(user) => void handleLoginSuccess(user)}
-        onCancel={authMode === 'demo_mode' ? () => setLoginModalOpen(false) : undefined}
+        onCancel={() => setLoginModalOpen(false)}
       />
     );
   }
@@ -489,6 +480,7 @@ export function App() {
           <AgentDialogueView
             state={state}
             perspective={perspective}
+            apiClient={apiClient}
             initialStageId={dialogueStageFocus}
             onSubmitDecision={submitDecision}
             onPostComment={postComment}
@@ -506,6 +498,7 @@ export function App() {
           <GateCenterView
             state={state}
             perspective={perspective}
+            apiClient={apiClient}
             onSubmitDecision={submitDecision}
             onPostComment={postComment}
             onOpenDrawer={setDrawer}
@@ -519,6 +512,7 @@ export function App() {
           return (
             <DeliverablesView
               state={state}
+              apiClient={apiClient}
               perspective={perspective}
               submitDecision={submitDecision}
               postComment={postComment}
@@ -540,6 +534,7 @@ export function App() {
           return (
             <ProcessView
               state={state}
+              apiClient={apiClient}
               perspective={perspective}
               submitDecision={submitDecision}
               postComment={postComment}
@@ -591,6 +586,15 @@ export function App() {
             <AgentStudioView
               apiClient={apiClient}
               onRefreshState={refreshState}
+              onBanner={showBanner}
+            />
+          );
+        }
+        if (location.tab === 'market') {
+          return (
+            <MarketplaceView
+              apiClient={apiClient}
+              state={state}
               onBanner={showBanner}
             />
           );

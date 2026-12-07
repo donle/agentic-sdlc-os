@@ -113,6 +113,8 @@ export interface AgentProfile {
   readonly isBuiltinPreset?: boolean;
   /** 兼容旧 SDLC 角色标识（可选） */
   readonly legacyRoleCode?: string;
+  /** 若由配置市集安装，记录来源条目；内置预设没有此字段 */
+  readonly sourceListingId?: string;
   readonly personaSystemPrompt: string;
   readonly modelPolicy: AgentModelPolicy;
   readonly runtime: AgentRuntimeConfig;
@@ -219,6 +221,7 @@ export function createDefaultAgentProfile(params: {
   capabilities?: ReadonlyArray<string>;
   isBuiltinPreset?: boolean;
   legacyRoleCode?: string;
+  sourceListingId?: string;
   runtime?: Partial<AgentRuntimeConfig>;
 }): AgentProfile {
   const now = new Date().toISOString();
@@ -235,6 +238,7 @@ export function createDefaultAgentProfile(params: {
     status: params.status ?? 'DRAFT',
     ...(params.isBuiltinPreset !== undefined ? { isBuiltinPreset: params.isBuiltinPreset } : {}),
     ...(params.legacyRoleCode ? { legacyRoleCode: params.legacyRoleCode } : {}),
+    ...(params.sourceListingId ? { sourceListingId: params.sourceListingId } : {}),
     personaSystemPrompt: params.personaSystemPrompt.trim(),
     modelPolicy: {
       primaryTier: params.primaryTier ?? ModelRoutingTier.HIGH_REASONING_HYBRID,

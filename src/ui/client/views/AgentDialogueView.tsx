@@ -15,6 +15,7 @@ import type { DrawerContent } from '../components/DetailDrawer.tsx';
 import { personaFor } from '../lib/agentPersona.ts';
 import { formatRelativeTime } from '../lib/display.ts';
 import type { PerspectiveState } from '../lib/perspective.ts';
+import type { WorkbenchApiClient } from '../WorkbenchApiClient.ts';
 import {
   chineseActionButtonLabel,
   chineseRoleName,
@@ -99,6 +100,7 @@ export function AgentDialogueView({
   onPostComment,
   onOpenDrawer,
   onSendRollback,
+  apiClient,
 }: {
   state: DashboardStateDto;
   perspective: PerspectiveState;
@@ -112,6 +114,7 @@ export function AgentDialogueView({
   onPostComment: (stageId: string, content: string) => void;
   onOpenDrawer: (content: DrawerContent | null) => void;
   onSendRollback: (targetStageId: string, instruction: string) => void;
+  apiClient?: WorkbenchApiClient;
 }) {
   const run = state.run;
   const threads = useMemo(() => state.agentDialogueThreads ?? [], [state.agentDialogueThreads]);
@@ -243,6 +246,7 @@ export function AgentDialogueView({
         openDrawer: onOpenDrawer,
         submitDecision: onSubmitDecision,
         postComment: onPostComment,
+        apiClient,
       },
       stageId,
       snapshotId,

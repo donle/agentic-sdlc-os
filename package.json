@@ -7,6 +7,7 @@
   "scripts": {
     "build:ui": "esbuild src/ui/client/main.tsx --bundle --outfile=src/ui/dist/main.js --format=esm --target=es2022 --jsx=automatic --minify --log-level=warning",
     "start": "npm run build:ui && node src/server/WorkbenchServer.ts",
+    "dev": "node scripts/dev.mjs",
     "start:server": "node src/server/WorkbenchServer.ts",
     "e2e:live": "node scripts/e2e-live-stack.ts",
     "retrospective:eval": "node src/retrospective/runRetrospective.ts",

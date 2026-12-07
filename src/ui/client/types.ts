@@ -456,6 +456,7 @@ export interface AgentProfileDto {
   readonly skillIds: ReadonlyArray<string>;
   readonly mcpServers: ReadonlyArray<AgentMcpServerDto>;
   readonly pluginIds?: ReadonlyArray<string>;
+  readonly sourceListingId?: string;
   readonly evalCases: ReadonlyArray<{
     readonly caseId: string;
     readonly name: string;
@@ -619,6 +620,66 @@ export interface RecommendedSquadPresetDto {
   readonly recommendedHarnessPlugins: ReadonlyArray<string>;
   readonly recommendedWorkbenchCapabilities: ReadonlyArray<RecommendedWorkbenchCapabilityId>;
   readonly roles: ReadonlyArray<RecommendedSquadRoleDto>;
+}
+
+export interface MarketplaceAgentToolDto {
+  readonly toolId: string;
+  readonly name: string;
+  readonly summary: string;
+  readonly surface: 'code_editor' | 'html_preview' | 'sandbox_test_runner' | 'project_brief';
+}
+
+export type MarketplaceToolSurface = MarketplaceAgentToolDto['surface'];
+
+export type MarketplaceCategory = 'engineering' | 'design' | 'product' | 'quality';
+
+export interface MarketplaceAgentListingDto {
+  readonly listingId: string;
+  readonly name: string;
+  readonly tagline: string;
+  readonly description: string;
+  readonly category: MarketplaceCategory;
+  readonly composeSlotId: string;
+  readonly composeSlotName: string;
+  readonly featured: boolean;
+  readonly templateAgentId: string;
+  readonly pluginIds: ReadonlyArray<string>;
+  readonly pluginNames: ReadonlyArray<string>;
+  readonly tools: ReadonlyArray<MarketplaceAgentToolDto>;
+  readonly reviewCapabilities: ReadonlyArray<RecommendedWorkbenchCapabilityId>;
+}
+
+export interface MarketplaceSquadRoleDto {
+  readonly slotId: string;
+  readonly slotName: string;
+  readonly agentListingId: string;
+}
+
+export interface MarketplaceSquadListingDto {
+  readonly listingId: string;
+  readonly name: string;
+  readonly tagline: string;
+  readonly description: string;
+  readonly category: MarketplaceCategory;
+  readonly blueprintId: string;
+  readonly roles: ReadonlyArray<MarketplaceSquadRoleDto>;
+}
+
+export interface TeamSlotBindingDto {
+  readonly slotId: string;
+  readonly slotName: string;
+  readonly agentId: string;
+}
+
+export interface TeamConfigDto {
+  readonly teamId: string;
+  readonly name: string;
+  readonly description: string;
+  readonly sourceListingId: string;
+  readonly blueprintId: string;
+  readonly slots: ReadonlyArray<TeamSlotBindingDto>;
+  readonly createdAtIso: string;
+  readonly updatedAtIso: string;
 }
 
 export interface SandboxDiffFileDto {

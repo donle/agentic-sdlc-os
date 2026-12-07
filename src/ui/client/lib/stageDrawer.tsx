@@ -4,6 +4,7 @@
  * 首页、协作过程、成果页共用，保证"任何人点任何一位同事都看到同一个样子的详情"。
  */
 
+import type { WorkbenchApiClient } from '../WorkbenchApiClient.ts';
 import type { DrawerContent } from '../components/DetailDrawer.tsx';
 import { StudioColleagueDrawer } from '../components/StudioColleagueDrawer.tsx';
 import { personaFor } from './agentPersona.ts';
@@ -22,6 +23,7 @@ export interface StageDrawerDeps {
     reason: string,
   ) => void;
   readonly postComment: (stageId: string, content: string) => void;
+  readonly apiClient?: WorkbenchApiClient;
 }
 
 export function openStageDrawer(deps: StageDrawerDeps, stageId: string, snapshotId?: string): void {
@@ -43,6 +45,7 @@ export function openStageDrawer(deps: StageDrawerDeps, stageId: string, snapshot
         perspective={deps.perspective}
         onSubmitDecision={deps.submitDecision}
         onPostComment={deps.postComment}
+        apiClient={deps.apiClient}
         onClose={() => deps.openDrawer(null)}
       />
     ),

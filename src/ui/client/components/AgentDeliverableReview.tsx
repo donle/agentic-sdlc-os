@@ -35,7 +35,10 @@ import { stageMeta, stateBadge } from '../lib/display.ts';
 import type { PerspectiveState } from '../lib/perspective.ts';
 import { AgentDiscussion, AgentWorkActivity } from '../lib/stageContent.tsx';
 import { AgentAvatar } from './AgentAvatar.tsx';
+import { ArtifactReviewWorkbench } from './ArtifactReviewWorkbench.tsx';
 import { CommentCard } from './CommentCard.tsx';
+import type { WorkbenchApiClient } from '../WorkbenchApiClient.ts';
+import { resolveStageReviewSurfaces, reviewTabIds } from '../lib/reviewSurfaces.ts';
 
 export interface AgentDeliverableReviewProps {
   readonly state: DashboardStateDto;
@@ -55,6 +58,7 @@ export interface AgentDeliverableReviewProps {
   readonly onPostComment: (stageId: string, content: string) => void;
   readonly onOpenFullArtifactDrawer?: () => void;
   readonly onClose?: () => void;
+  readonly apiClient?: WorkbenchApiClient;
 }
 
 function gaugeTone(score: number): 'success' | 'warn' | 'danger' {
@@ -80,10 +84,11 @@ export function AgentDeliverableReview({
   onPostComment,
   onOpenFullArtifactDrawer,
   onClose,
+  apiClient,
 }: AgentDeliverableReviewProps) {
-  const [activeTab, setActiveTab] = useState<'deliverable' | 'reasoning' | 'comments'>(
-    'deliverable',
-  );
+  const [activeTab, setActiveTab] = useState<
+    'deliverable' | 'reasoning' | 'comments' | 'code' | 'prototype'
+  >('deliverable');
   const [decisionNote, setDecisionNote] = useState('');
   const [commentText, setCommentText] = useState('');
   const [expandedEventId, setExpandedEventId] = useState<string | null>(null);
@@ -136,6 +141,15 @@ export function AgentDeliverableReview({
     : { label: '等待执行', pillClass: 'pill pill-muted' };
   const persona = personaFor(stageId);
   const agentMood = moodFromState(resolvedSnap?.state);
+  const reviewSurfaces = resolveStageReviewSurfaces({
+    stageId,
+    blueprint: run?.blueprintSnapshot,
+    agents: state.agentProfiles,
+    plugins: state.availablePlugins,
+  });
+  const reviewTabs = reviewTabIds(apiClient && run ? reviewSurfaces : []);
+  const showCodeReview = reviewTabs.includes('code');
+  const showPrototypeReview = reviewTabs.includes('prototype');
 
   const headerActions = (
     <Inline>
@@ -271,7 +285,9 @@ export function AgentDeliverableReview({
         <Stack gap="normal">
           <Tabs
             activeId={activeTab}
-            onChange={(id) => setActiveTab(id as 'deliverable' | 'reasoning' | 'comments')}
+            onChange={(id) =>
+              setActiveTab(id as 'deliverable' | 'reasoning' | 'comments' | 'code' | 'prototype')
+            }
             items={[
               { id: 'deliverable', label: '① Agent 交付了什么', icon: 'file' },
               {
@@ -286,6 +302,10 @@ export function AgentDeliverableReview({
                 count: stageComments.length,
                 icon: 'message',
               },
+              ...(showCodeReview ? [{ id: 'code', label: '代码', icon: 'code' as const }] : []),
+              ...(showPrototypeReview
+                ? [{ id: 'prototype', label: '原型', icon: 'eye' as const }]
+                : []),
             ]}
           />
 
@@ -322,6 +342,24 @@ export function AgentDeliverableReview({
                 description="请等待前序步骤放行，Agent 将自动生成结构化交付物。"
               />
             )
+          ) : null}
+
+          {activeTab === 'code' && showCodeReview && apiClient && run ? (
+            <ArtifactReviewWorkbench
+              apiClient={apiClient}
+              runId={run.runId}
+              branchId={resolvedSnap?.branchId ?? run.activeBranchId}
+              surface="code_editor"
+            />
+          ) : null}
+
+          {activeTab === 'prototype' && showPrototypeReview && apiClient && run ? (
+            <ArtifactReviewWorkbench
+              apiClient={apiClient}
+              runId={run.runId}
+              branchId={resolvedSnap?.branchId ?? run.activeBranchId}
+              surface="html_preview"
+            />
           ) : null}
 
           {activeTab === 'reasoning' ? (

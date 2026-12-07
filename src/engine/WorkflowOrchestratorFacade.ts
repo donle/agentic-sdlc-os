@@ -57,6 +57,8 @@ import {
 import { SkillRegistry } from '../agents/skills/SkillRegistry.ts';
 import { AgentPlaygroundService } from '../agents/training/AgentPlaygroundService.ts';
 import { MetaArchitectService } from './MetaArchitectService.ts';
+import { MarketplaceInstallService } from './MarketplaceInstallService.ts';
+import { TeamConfigStore } from './TeamConfigStore.ts';
 import { WorkflowBlueprintStore } from './WorkflowBlueprintStore.ts';
 import {
   AgentRole,
@@ -150,6 +152,8 @@ export class WorkflowOrchestratorFacade {
   public readonly mcpManager: AgentMcpManager;
   public readonly pluginRegistry: AgentPluginRegistry;
   public readonly blueprintStore: WorkflowBlueprintStore;
+  public readonly teamConfigStore: TeamConfigStore;
+  public readonly marketplace: MarketplaceInstallService;
   public readonly builtinRuntime: BuiltinAgentRuntime;
   public readonly acpRuntime: AcpRuntimeAdapter;
   public readonly playgroundService: AgentPlaygroundService;
@@ -506,6 +510,13 @@ export class WorkflowOrchestratorFacade {
       agentStore: this.agentConfigStore,
     });
     this.blueprintStore.seedGeneralPurposeBlueprints(this.agentConfigStore);
+    this.teamConfigStore = new TeamConfigStore();
+    this.marketplace = new MarketplaceInstallService({
+      agentConfigStore: this.agentConfigStore,
+      blueprintStore: this.blueprintStore,
+      teamConfigStore: this.teamConfigStore,
+      pluginRegistry: this.pluginRegistry,
+    });
     this.builtinRuntime = new BuiltinAgentRuntime({
       modelRouter: this.modelRouter,
       kbEngine: this.kbEngine,
@@ -1861,6 +1872,7 @@ export class WorkflowOrchestratorFacade {
       this.skillRegistry.restoreSnapshot(persisted.skills);
       this.kbEngine.restoreSnapshot(persisted.knowledgeBaseSnapshot);
       this.blueprintStore.restoreSnapshot(persisted.workflowBlueprints);
+      this.teamConfigStore.restoreSnapshot(persisted.teamConfigs);
       this.playgroundService.restoreEvalReports(persisted.evalReports);
     }
     const applyGovernanceConfig = (cfg: PersistedGovernanceConfig): void => {
@@ -1959,6 +1971,7 @@ export class WorkflowOrchestratorFacade {
       knowledgeBaseSnapshot: this.kbEngine.exportSnapshot(),
       workflowBlueprints: this.blueprintStore.exportSnapshot(),
       evalReports: this.playgroundService.exportEvalReports(),
+      teamConfigs: this.teamConfigStore.exportSnapshot(),
     });
   }
 

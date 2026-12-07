@@ -16,6 +16,9 @@ import type { PerspectiveState } from '../lib/perspective.ts';
 import type { DashboardStateDto, NotificationDto } from '../types.ts';
 import { AgentAvatar } from './AgentAvatar.tsx';
 import { DeliverablePreviewCard } from './DeliverablePreviewCard.tsx';
+import { ArtifactReviewWorkbench } from './ArtifactReviewWorkbench.tsx';
+import type { WorkbenchApiClient } from '../WorkbenchApiClient.ts';
+import { resolveStageReviewSurfaces } from '../lib/reviewSurfaces.ts';
 
 export function StudioColleagueDrawer({
   state,
@@ -25,6 +28,7 @@ export function StudioColleagueDrawer({
   onSubmitDecision,
   onPostComment,
   onClose,
+  apiClient,
 }: {
   state: DashboardStateDto;
   stageId: string;
@@ -38,6 +42,7 @@ export function StudioColleagueDrawer({
   ) => void;
   onPostComment: (stageId: string, content: string) => void;
   onClose: () => void;
+  apiClient?: WorkbenchApiClient;
 }) {
   const [decisionNote, setDecisionNote] = useState('');
   const [commentText, setCommentText] = useState('');
@@ -109,6 +114,22 @@ export function StudioColleagueDrawer({
             产品经理陈工尚未把任务交接给{persona.personName}，待前面环节确认后将自动启动。
           </div>
         )}
+        {apiClient && run && perspective.getStageDensity(stageId) === 'L2'
+          ? resolveStageReviewSurfaces({
+              stageId,
+              blueprint: run.blueprintSnapshot,
+              agents: state.agentProfiles,
+              plugins: state.availablePlugins,
+            }).map((surface) => (
+              <ArtifactReviewWorkbench
+                key={surface}
+                apiClient={apiClient}
+                runId={run.runId}
+                branchId={snap?.branchId ?? run.activeBranchId}
+                surface={surface}
+              />
+            ))
+          : null}
       </article>
 
       <aside className="colleague-aside">

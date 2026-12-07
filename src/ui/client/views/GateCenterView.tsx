@@ -9,6 +9,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Button, EmptyState, SegmentedControl, Stack, StatusChip } from '../../kit/index.ts';
 import { AgentDeliverableReview } from '../components/AgentDeliverableReview.tsx';
+import { ArtifactReviewWorkbench } from '../components/ArtifactReviewWorkbench.tsx';
 import { Buddy } from '../components/Buddy.tsx';
 import { DeliverablePreviewCard } from '../components/DeliverablePreviewCard.tsx';
 import type { DrawerContent } from '../components/DetailDrawer.tsx';
@@ -17,6 +18,8 @@ import { ArtifactDetails } from '../lib/artifactDetails.tsx';
 import { stageMeta, truncate } from '../lib/display.ts';
 import type { PerspectiveState } from '../lib/perspective.ts';
 import { chineseActionButtonLabel, chineseStageTitle, humanizeText } from '../lib/plainLanguage.ts';
+import { resolveStageReviewSurfaces } from '../lib/reviewSurfaces.ts';
+import type { WorkbenchApiClient } from '../WorkbenchApiClient.ts';
 import type { DashboardStateDto, NotificationDto } from '../types.ts';
 
 export function GateCenterView({
@@ -25,6 +28,7 @@ export function GateCenterView({
   onSubmitDecision,
   onPostComment,
   onOpenDrawer,
+  apiClient,
 }: {
   state: DashboardStateDto;
   perspective: PerspectiveState;
@@ -39,6 +43,7 @@ export function GateCenterView({
   onOpenDeliverables?: () => void;
   onOpenProcess?: () => void;
   onOpenNewProposal?: () => void;
+  apiClient?: WorkbenchApiClient;
 }) {
   const [filterMode, setFilterMode] = useState<'all' | 'mine'>('all');
   const [selectedNotifId, setSelectedNotifId] = useState<string | null>(null);
@@ -100,6 +105,13 @@ export function GateCenterView({
   const focusIdx = Math.max(0, pipeline.indexOf(focusStageId));
   const nextStageId = focusIdx + 1 < pipeline.length ? pipeline[focusIdx + 1] : null;
   const focusPersona = personaFor(focusStageId);
+  const reviewSurfaces = resolveStageReviewSurfaces({
+    stageId: focusStageId,
+    blueprint: state.run?.blueprintSnapshot,
+    agents: state.agentProfiles,
+    plugins: state.availablePlugins,
+  });
+  const reviewDensity = perspective.getStageDensity(focusStageId);
   const nextPersona = nextStageId ? personaFor(nextStageId) : null;
 
   const isPending = Boolean(
@@ -430,6 +442,28 @@ export function GateCenterView({
                   ) : (
                     <div className="cz-zone-muted">本条事件暂无附带独立文档预览。</div>
                   )}
+                  {reviewDensity === 'L2' &&
+                  apiClient &&
+                  state.run &&
+                  reviewSurfaces.includes('code_editor') ? (
+                    <ArtifactReviewWorkbench
+                      apiClient={apiClient}
+                      runId={state.run.runId}
+                      branchId={selectedSnap?.branchId ?? state.run.activeBranchId}
+                      surface="code_editor"
+                    />
+                  ) : null}
+                  {reviewDensity === 'L2' &&
+                  apiClient &&
+                  state.run &&
+                  reviewSurfaces.includes('html_preview') ? (
+                    <ArtifactReviewWorkbench
+                      apiClient={apiClient}
+                      runId={state.run.runId}
+                      branchId={selectedSnap?.branchId ?? state.run.activeBranchId}
+                      surface="html_preview"
+                    />
+                  ) : null}
                 </article>
 
                 {/* 区块 ④：你的决定 */}
@@ -534,6 +568,7 @@ export function GateCenterView({
                 perspective={perspective}
                 notification={selectedNotif}
                 snapshot={selectedSnap}
+                apiClient={apiClient}
                 onSubmitDecision={onSubmitDecision}
                 onPostComment={onPostComment}
                 onOpenFullArtifactDrawer={

@@ -14,6 +14,8 @@ import type {
   EventHistoryPageDto,
   KnowledgeBaseDto,
   LoginAuditEntryDto,
+  MarketplaceAgentListingDto,
+  MarketplaceSquadListingDto,
   ModelBaselineCheckDto,
   NotificationDto,
   PlaygroundRunResultDto,
@@ -24,6 +26,7 @@ import type {
   SandboxBranchDiffDto,
   SandboxVerificationSummaryDto,
   SkillDefinitionDto,
+  TeamConfigDto,
   WorkflowBlueprintDto,
   WorkflowDomainEventDto,
   WorkflowTemplateItemDto,
@@ -595,6 +598,7 @@ export class WorkbenchApiClient {
   public async fetchSandboxFileContent(
     relativePath: string,
     runId?: string,
+    branchId?: string,
   ): Promise<{
     readonly relativePath: string;
     readonly branchId: string;
@@ -608,6 +612,9 @@ export class WorkbenchApiClient {
     if (targetRunId) {
       query.set('runId', targetRunId);
     }
+    if (branchId) {
+      query.set('branchId', branchId);
+    }
     return await this.requestJson<{
       relativePath: string;
       branchId: string;
@@ -615,10 +622,34 @@ export class WorkbenchApiClient {
     }>(`/api/sandbox/file?${query.toString()}`);
   }
 
+  public async listSandboxFiles(
+    runId?: string,
+    branchId?: string,
+  ): Promise<{
+    readonly runId: string;
+    readonly branchId: string;
+    readonly files: ReadonlyArray<{ relativePath: string; sizeBytes: number }>;
+  }> {
+    const targetRunId = runId ?? this.activeRunId ?? undefined;
+    const query = new URLSearchParams();
+    if (!this.sessionAuthenticated) {
+      query.set('actorId', this.activeActorUserId);
+    }
+    if (targetRunId) {
+      query.set('runId', targetRunId);
+    }
+    if (branchId) {
+      query.set('branchId', branchId);
+    }
+    const suffix = query.toString();
+    return await this.requestJson(`/api/sandbox/files${suffix ? `?${suffix}` : ''}`);
+  }
+
   public async saveSandboxFileContent(input: {
     relativePath: string;
     content: string;
     runId?: string;
+    branchId?: string;
     runTests?: boolean;
   }): Promise<{
     readonly saved: {
@@ -633,6 +664,7 @@ export class WorkbenchApiClient {
       path: input.relativePath,
       content: input.content,
       runTests: Boolean(input.runTests),
+      ...(input.branchId ? { branchId: input.branchId } : {}),
       ...this.resolveRunIdPayload(input.runId),
     };
     if (!this.sessionAuthenticated) {
@@ -654,7 +686,11 @@ export class WorkbenchApiClient {
     return res;
   }
 
-  public async fetchSandboxBranchDiff(params?: { runId?: string; baseBranchId?: string }): Promise<{
+  public async fetchSandboxBranchDiff(params?: {
+    runId?: string;
+    branchId?: string;
+    baseBranchId?: string;
+  }): Promise<{
     readonly diff: SandboxBranchDiffDto;
     readonly branches: ReadonlyArray<string>;
   }> {
@@ -665,6 +701,9 @@ export class WorkbenchApiClient {
     }
     if (targetRunId) {
       query.set('runId', targetRunId);
+    }
+    if (params?.branchId) {
+      query.set('branchId', params.branchId);
     }
     if (params?.baseBranchId) {
       query.set('baseBranchId', params.baseBranchId);
@@ -900,6 +939,75 @@ export class WorkbenchApiClient {
       '/api/squads/recommended',
     );
     return res.squads;
+  }
+
+  public async listMarketplaceAgents(): Promise<ReadonlyArray<MarketplaceAgentListingDto>> {
+    const res = await this.requestJson<{ agents: ReadonlyArray<MarketplaceAgentListingDto> }>(
+      '/api/marketplace/agents',
+    );
+    return res.agents;
+  }
+
+  public async listMarketplaceSquads(): Promise<ReadonlyArray<MarketplaceSquadListingDto>> {
+    const res = await this.requestJson<{ squads: ReadonlyArray<MarketplaceSquadListingDto> }>(
+      '/api/marketplace/squads',
+    );
+    return res.squads;
+  }
+
+  public async installMarketplaceAgent(listingId: string): Promise<AgentProfileDto> {
+    const res = await this.requestJson<{ agent: AgentProfileDto }>(
+      `/api/marketplace/agents/${encodeURIComponent(listingId)}/install`,
+      { method: 'POST', body: JSON.stringify({}) },
+    );
+    return res.agent;
+  }
+
+  public async composeMarketplaceTeam(input: {
+    name: string;
+    slots: ReadonlyArray<{ slotId: string; listingId: string }>;
+  }): Promise<{
+    readonly team: TeamConfigDto;
+    readonly blueprint: WorkflowBlueprintDto;
+    readonly agents: ReadonlyArray<AgentProfileDto>;
+  }> {
+    return await this.requestJson('/api/marketplace/compose', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  }
+
+  public async installMarketplaceSquad(listingId: string): Promise<{
+    readonly team: TeamConfigDto;
+    readonly blueprint: WorkflowBlueprintDto;
+    readonly agents: ReadonlyArray<AgentProfileDto>;
+  }> {
+    return await this.requestJson(
+      `/api/marketplace/squads/${encodeURIComponent(listingId)}/install`,
+      { method: 'POST', body: JSON.stringify({}) },
+    );
+  }
+
+  public async listTeams(): Promise<ReadonlyArray<TeamConfigDto>> {
+    const res = await this.requestJson<{ teams: ReadonlyArray<TeamConfigDto> }>('/api/teams');
+    return res.teams;
+  }
+
+  public async updateTeam(
+    teamId: string,
+    patch: {
+      name?: string;
+      slots?: ReadonlyArray<{ slotId: string; agentId: string }>;
+    },
+  ): Promise<{ readonly team: TeamConfigDto; readonly blueprint?: WorkflowBlueprintDto }> {
+    return await this.requestJson(`/api/teams/${encodeURIComponent(teamId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    });
+  }
+
+  public async deleteTeam(teamId: string): Promise<void> {
+    await this.requestJson(`/api/teams/${encodeURIComponent(teamId)}`, { method: 'DELETE' });
   }
 
   public async applyRecommendedSquad(

@@ -32,6 +32,17 @@ import { tryHandleFrameworkAssetRoute } from './FrameworkAssetRoutes.ts';
 import { WorkflowDslLoader } from '../engine/WorkflowDslLoader.ts';
 import { WorkflowOrchestratorFacade } from '../engine/WorkflowOrchestratorFacade.ts';
 
+function resolveSandboxBranchId(
+  runState: { getBranches(): ReadonlyArray<string>; getActiveBranchId(): string },
+  requested: unknown,
+): string {
+  const trimmed = typeof requested === 'string' ? requested.trim() : '';
+  if (trimmed && runState.getBranches().includes(trimmed)) {
+    return trimmed;
+  }
+  return runState.getActiveBranchId();
+}
+
 interface ResolvedAuthContext {
   readonly actorUserId: string;
   readonly user: AuthUserView | null;
@@ -62,6 +73,8 @@ export class WorkbenchHttpServer {
   private readonly port: number;
   private activeRunId: string;
   private readonly sseClients: Map<http.ServerResponse, SseClientSubscription>;
+  private readonly devReloadClients = new Set<http.ServerResponse>();
+  private devReloadTimer: NodeJS.Timeout | null = null;
   public readonly sessionService: SessionService;
   private readonly sseBridge: SseBridge;
   private readonly maxBodyBytes: number;
@@ -235,6 +248,9 @@ data: ${frame}
     });
 
     await this.seedPromise.catch(() => undefined);
+    if (process.env.DEV_LIVE_RELOAD === 'true') {
+      this.startDevReloadWatcher();
+    }
 
     server.listen(this.port, () => {
       console.log(`========================================================================`);
@@ -245,6 +261,36 @@ data: ${frame}
     });
 
     return server;
+  }
+
+  /** 仅 DEV_LIVE_RELOAD=true：前端包或样式一变，通知已打开的页面刷新。 */
+  private startDevReloadWatcher(): void {
+    const uiRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../ui');
+    const notify = () => {
+      if (this.devReloadTimer) {
+        clearTimeout(this.devReloadTimer);
+      }
+      this.devReloadTimer = setTimeout(() => {
+        for (const client of this.devReloadClients) {
+          client.write('data: reload\n\n');
+        }
+      }, 120);
+    };
+    for (const target of [
+      path.join(uiRoot, 'dist', 'main.js'),
+      path.join(uiRoot, 'styles'),
+      path.join(uiRoot, 'kit'),
+      path.join(uiRoot, 'index.html'),
+    ]) {
+      try {
+        fs.watch(target, { recursive: true }, notify);
+      } catch (err) {
+        console.warn(
+          `[dev] 无法监听 ${target}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+    console.log('[dev] 保存页面或样式后，浏览器会自动刷新');
   }
 
   private extractSessionToken(req: http.IncomingMessage): string | null {
@@ -412,11 +458,60 @@ data: ${frame}
       const currentFileDir = path.dirname(fileURLToPath(import.meta.url));
       const htmlPath = path.resolve(currentFileDir, '../ui/index.html');
       const htmlContent = fs.readFileSync(htmlPath, 'utf-8');
+      const html =
+        process.env.DEV_LIVE_RELOAD === 'true'
+          ? htmlContent.replace(
+              '</body>',
+              '<script type="module" src="/dist/dev-reload.js"></script></body>',
+            )
+          : htmlContent;
       res.writeHead(
         200,
-        this.buildSecurityHeaders({ 'Content-Type': 'text/html; charset=utf-8' }, { isHtml: true }),
+        this.buildSecurityHeaders(
+          { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' },
+          { isHtml: true },
+        ),
       );
-      res.end(htmlContent);
+      res.end(html);
+      return;
+    }
+
+    if (process.env.DEV_LIVE_RELOAD === 'true' && method === 'GET' && pathname === '/dist/dev-reload.js') {
+      const source = [
+        'let opened = false;',
+        "const source = new EventSource('/api/dev/reload');",
+        'source.onopen = () => {',
+        '  if (opened) location.reload();',
+        '  opened = true;',
+        '};',
+        'source.onmessage = () => location.reload();',
+        '',
+      ].join('\n');
+      res.writeHead(
+        200,
+        this.buildSecurityHeaders({
+          'Content-Type': 'application/javascript; charset=utf-8',
+          'Cache-Control': 'no-cache',
+        }),
+      );
+      res.end(source);
+      return;
+    }
+
+    if (process.env.DEV_LIVE_RELOAD === 'true' && method === 'GET' && pathname === '/api/dev/reload') {
+      res.writeHead(
+        200,
+        this.buildSecurityHeaders({
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache',
+          Connection: 'keep-alive',
+        }),
+      );
+      res.write(': connected\n\n');
+      this.devReloadClients.add(res);
+      req.on('close', () => {
+        this.devReloadClients.delete(res);
+      });
       return;
     }
 
@@ -430,7 +525,9 @@ data: ${frame}
         const cssContent = fs.readFileSync(cssPath, 'utf-8');
         res.writeHead(
           200,
-          this.buildSecurityHeaders({ 'Content-Type': 'text/css; charset=utf-8' }),
+          this.buildSecurityHeaders(
+            { 'Content-Type': 'text/css; charset=utf-8', 'Cache-Control': 'no-cache' },
+          ),
         );
         res.end(cssContent);
         return;
@@ -451,7 +548,10 @@ data: ${frame}
         const jsContent = fs.readFileSync(resolvedJsPath, 'utf-8');
         res.writeHead(
           200,
-          this.buildSecurityHeaders({ 'Content-Type': 'application/javascript; charset=utf-8' }),
+          this.buildSecurityHeaders({
+            'Content-Type': 'application/javascript; charset=utf-8',
+            'Cache-Control': 'no-cache',
+          }),
         );
         res.end(jsContent);
         return;
@@ -507,6 +607,72 @@ data: ${frame}
           llmLiveHttp: process.env.LITELLM_ENABLE_LIVE_HTTP === 'true',
           uptimeSec: Math.round(process.uptime()),
         },
+      });
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/public/showcase') {
+      const runId = this.resolveDefaultRunId();
+      let title = '暖光工作室演示项目';
+      let summary = '产品、设计、工程和测试按顺序交出一份能看的结果。';
+      let designHtml: string | null = null;
+      let codePath: string | null = null;
+      let codeText: string | null = null;
+      let dashboard: unknown = null;
+      if (runId) {
+        try {
+          const state = this.orchestrator.buildWorkbenchDashboardState(runId, 'user-admin-01') as {
+            run?: {
+              title?: string;
+              summary?: string;
+              activeBranchId?: string;
+              snapshots?: Array<{
+                stageId: string;
+                state: string;
+                artifactSummary?: string;
+                structuredSummary?: { headline?: string };
+              }>;
+            };
+            sandboxWorkspaceSummary?: {
+              generatedFiles?: Array<{ relativePath: string }>;
+            };
+          };
+          dashboard = state;
+          title = state.run?.title || title;
+          summary = state.run?.summary || summary;
+          const branchId = state.run?.activeBranchId;
+          if (branchId) {
+            const root = this.orchestrator.sandboxManager.resolveWorkspacePath(runId, branchId);
+            const rootPrefix = root.endsWith(path.sep) ? root : root + path.sep;
+            const htmlFile = path.join(root, 'prototype', 'index.html');
+            if (fs.existsSync(htmlFile)) {
+              designHtml = fs.readFileSync(htmlFile, 'utf8').slice(0, 80000);
+            }
+            const codeFile = (state.sandboxWorkspaceSummary?.generatedFiles ?? []).find(
+              (file) =>
+                /\.(ts|tsx|mjs|js)$/.test(file.relativePath) &&
+                !file.relativePath.includes('.spec.') &&
+                !file.relativePath.includes('.test.'),
+            );
+            if (codeFile) {
+              const full = path.resolve(root, codeFile.relativePath);
+              if (
+                full.startsWith(rootPrefix) &&
+                fs.existsSync(full) &&
+                fs.statSync(full).isFile()
+              ) {
+                codePath = codeFile.relativePath;
+                codeText = fs.readFileSync(full, 'utf8').slice(0, 12000);
+              }
+            }
+          }
+        } catch {
+          dashboard = null;
+        }
+      }
+      this.sendJson(res, 200, {
+        ok: true,
+        data: { title, summary, designHtml, codePath, codeText, dashboard },
       });
       return;
     }
@@ -1382,6 +1548,36 @@ data: ${frame}
       return;
     }
 
+    if (method === 'GET' && pathname === '/api/sandbox/files') {
+      if (process.env.AUTH_DISABLED !== 'true') {
+        this.orchestrator.rbacService.assertHasPermission(
+          actorUserId,
+          SystemPermissionCode.VIEW_SHARED_WORKFLOW,
+        );
+      }
+      const targetRunId = this.resolveRequestRunId({
+        explicitRunId: urlObj.searchParams.get('runId'),
+      });
+      const runState = this.orchestrator.stateEngine.getRunOrThrow(targetRunId);
+      const branchId = resolveSandboxBranchId(runState, urlObj.searchParams.get('branchId'));
+      const summary = this.orchestrator.sandboxManager.getWorkspaceSummary(
+        runState.runId,
+        branchId,
+      );
+      this.sendJson(res, 200, {
+        ok: true,
+        data: {
+          runId: runState.runId,
+          branchId,
+          files: summary.generatedFiles.map((file) => ({
+            relativePath: file.relativePath,
+            sizeBytes: file.sizeBytes,
+          })),
+        },
+      });
+      return;
+    }
+
     if (method === 'GET' && pathname === '/api/sandbox/file') {
       if (process.env.AUTH_DISABLED !== 'true') {
         this.orchestrator.rbacService.assertHasPermission(
@@ -1393,9 +1589,10 @@ data: ${frame}
         explicitRunId: urlObj.searchParams.get('runId'),
       });
       const runState = this.orchestrator.stateEngine.getRunOrThrow(targetRunId);
+      const branchId = resolveSandboxBranchId(runState, urlObj.searchParams.get('branchId'));
       const workspacePath = this.orchestrator.sandboxManager.resolveWorkspacePath(
         runState.runId,
-        runState.getActiveBranchId(),
+        branchId,
       );
       const workspacePrefix = workspacePath.endsWith(path.sep)
         ? workspacePath
@@ -1415,7 +1612,7 @@ data: ${frame}
         ok: true,
         data: {
           relativePath,
-          branchId: runState.getActiveBranchId(),
+          branchId,
           content,
         },
       });
@@ -1435,9 +1632,10 @@ data: ${frame}
       }
       const targetRunId = this.resolveRequestRunId({ explicitRunId: body?.runId });
       const runState = this.orchestrator.stateEngine.getRunOrThrow(targetRunId);
+      const branchId = resolveSandboxBranchId(runState, body?.branchId);
       const saved = this.orchestrator.sandboxManager.writeHumanEditedFile({
         runId: runState.runId,
-        branchId: runState.getActiveBranchId(),
+        branchId,
         relativePath: String(body?.path ?? ''),
         content: body.content,
       });
@@ -1445,7 +1643,7 @@ data: ${frame}
         body?.runTests === true
           ? this.orchestrator.sandboxManager.executeSandboxVerification({
               runId: runState.runId,
-              branchId: runState.getActiveBranchId(),
+              branchId,
               requirementIds: runState.proposal.coreRequirementIds,
               runSubprocessNodeTest: true,
             })
@@ -1477,14 +1675,14 @@ data: ${frame}
         explicitRunId: urlObj.searchParams.get('runId'),
       });
       const runState = this.orchestrator.stateEngine.getRunOrThrow(targetRunId);
-      const activeBranchId = runState.getActiveBranchId();
       const branches = runState.getBranches();
+      const branchId = resolveSandboxBranchId(runState, urlObj.searchParams.get('branchId'));
       const explicitBase = urlObj.searchParams.get('baseBranchId')?.trim() || '';
-      const activeIndex = branches.indexOf(activeBranchId);
+      const activeIndex = branches.indexOf(branchId);
       const inferredBase = activeIndex > 0 ? branches[activeIndex - 1] : null;
       const diff = this.orchestrator.sandboxManager.computeBranchDiff({
         runId: runState.runId,
-        branchId: activeBranchId,
+        branchId,
         compareBranchId: explicitBase || inferredBase,
       });
       this.sendJson(res, 200, {

@@ -60,6 +60,7 @@ export const SECTIONS: ReadonlyArray<SectionSpec> = [
     tabs: [
       { key: 'members', label: 'Team 与成员', hint: '各团队账号与权限' },
       { key: 'agents', label: 'AI 同事工坊', hint: '配置知识库、技能与试跑' },
+      { key: 'market', label: '配置市集', hint: '安装现成小队与 Agent，再调整上场人选' },
       { key: 'flows', label: '工作流编排', hint: '自定义协作步骤与槽位' },
       { key: 'notes', label: '经验与记录', hint: '团队避坑笔记与操作日志' },
     ],
@@ -80,6 +81,7 @@ const LEGACY_MAP: Readonly<Record<string, NavLocation>> = {
   'sandbox-explorer': { section: 'projects', tab: 'code' },
   'audit-rag': { section: 'team', tab: 'notes' },
   'agent-studio': { section: 'team', tab: 'agents' },
+  marketplace: { section: 'team', tab: 'market' },
   'workflow-builder': { section: 'team', tab: 'flows' },
   'admin-governance': { section: 'team', tab: 'members' },
   'deliver/docs': { section: 'projects', tab: 'docs' },

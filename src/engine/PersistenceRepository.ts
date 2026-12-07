@@ -13,6 +13,7 @@ import * as path from 'node:path';
 
 import type { AgentEvalReport, AgentProfile, SkillDefinition } from '../domain/agentProfile.ts';
 import { HumanDecisionRecord, NegotiationTurnRecord } from '../domain/models.ts';
+import type { TeamConfig } from '../domain/teamConfig.ts';
 import type { WorkflowBlueprint } from '../domain/workflowBlueprint.ts';
 import type { PersistedKnowledgeBaseSnapshot } from '../agents/knowledge/AgentKnowledgeBaseEngine.ts';
 import type { PersistedCacheTelemetrySnapshot } from '../telemetry/PromptCacheManager.ts';
@@ -88,6 +89,8 @@ export interface PersistedLedgerSnapshot {
   readonly knowledgeBaseSnapshot?: PersistedKnowledgeBaseSnapshot;
   readonly workflowBlueprints?: ReadonlyArray<WorkflowBlueprint>;
   readonly evalReports?: Readonly<Record<string, AgentEvalReport>>;
+  /** 配置市集安装后的小队（槽位与 Agent 副本的绑定） */
+  readonly teamConfigs?: ReadonlyArray<TeamConfig>;
 }
 
 export class PersistenceRepository {
@@ -181,6 +184,7 @@ export class PersistenceRepository {
     knowledgeBaseSnapshot?: PersistedKnowledgeBaseSnapshot;
     workflowBlueprints?: ReadonlyArray<WorkflowBlueprint>;
     evalReports?: Readonly<Record<string, AgentEvalReport>>;
+    teamConfigs?: ReadonlyArray<TeamConfig>;
   }): PersistedLedgerSnapshot {
     this.ensureStorageDirectory();
     this.lastSyncedAtIso = new Date().toISOString();
@@ -236,6 +240,7 @@ export class PersistenceRepository {
         : {}),
       ...(params.workflowBlueprints ? { workflowBlueprints: [...params.workflowBlueprints] } : {}),
       ...(params.evalReports ? { evalReports: { ...params.evalReports } } : {}),
+      ...(params.teamConfigs ? { teamConfigs: [...params.teamConfigs] } : {}),
     };
 
     fs.writeFileSync(this.snapshotFilePath, JSON.stringify(payload, null, 2), 'utf-8');
@@ -284,6 +289,30 @@ export class PersistenceRepository {
             : {}),
           ...((pgSnapshot.intentTraces ?? jsonFallback?.intentTraces)
             ? { intentTraces: pgSnapshot.intentTraces ?? jsonFallback?.intentTraces }
+            : {}),
+          ...((pgSnapshot.agentProfiles ?? jsonFallback?.agentProfiles)
+            ? { agentProfiles: pgSnapshot.agentProfiles ?? jsonFallback?.agentProfiles }
+            : {}),
+          ...((pgSnapshot.skills ?? jsonFallback?.skills)
+            ? { skills: pgSnapshot.skills ?? jsonFallback?.skills }
+            : {}),
+          ...((pgSnapshot.knowledgeBaseSnapshot ?? jsonFallback?.knowledgeBaseSnapshot)
+            ? {
+                knowledgeBaseSnapshot:
+                  pgSnapshot.knowledgeBaseSnapshot ?? jsonFallback?.knowledgeBaseSnapshot,
+              }
+            : {}),
+          ...((pgSnapshot.workflowBlueprints ?? jsonFallback?.workflowBlueprints)
+            ? {
+                workflowBlueprints:
+                  pgSnapshot.workflowBlueprints ?? jsonFallback?.workflowBlueprints,
+              }
+            : {}),
+          ...((pgSnapshot.evalReports ?? jsonFallback?.evalReports)
+            ? { evalReports: pgSnapshot.evalReports ?? jsonFallback?.evalReports }
+            : {}),
+          ...((pgSnapshot.teamConfigs ?? jsonFallback?.teamConfigs)
+            ? { teamConfigs: pgSnapshot.teamConfigs ?? jsonFallback?.teamConfigs }
             : {}),
         };
       }

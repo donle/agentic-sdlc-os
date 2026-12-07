@@ -11,16 +11,19 @@ import { PmCoordinationFeed } from '../components/PmCoordinationFeed.tsx';
 import { PmHubStudioCanvas } from '../components/PmHubStudioCanvas.tsx';
 import type { PerspectiveState } from '../lib/perspective.ts';
 import { openStageDrawer } from '../lib/stageDrawer.tsx';
+import type { WorkbenchApiClient } from '../WorkbenchApiClient.ts';
 import type { DashboardStateDto, NotificationDto } from '../types.ts';
 
 export function ProcessView({
   state,
+  apiClient,
   perspective,
   submitDecision,
   postComment,
   openDrawer,
 }: {
   state: DashboardStateDto;
+  apiClient?: WorkbenchApiClient;
   perspective: PerspectiveState;
   submitDecision: (notif: NotificationDto, verdict: string, label: string, reason: string) => void;
   postComment: (stageId: string, content: string) => void;
@@ -40,7 +43,7 @@ export function ProcessView({
 
   const inspectStage = (stageId: string, snapshotId?: string) =>
     openStageDrawer(
-      { state, perspective, openDrawer, submitDecision, postComment },
+      { state, perspective, openDrawer, submitDecision, postComment, apiClient },
       stageId,
       snapshotId,
     );

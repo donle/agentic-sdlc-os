@@ -3,14 +3,9 @@
  * @description 企业级多层级用户体系与基于角色的访问控制 (RBAC) 领域模型。
  *
  * 设计层级：
- * 1. 最上层管理员 (`UserHierarchyTier.PROJECT_ADMIN`)：
- *    - 拥有项目与系统的最高管理权限；
- *    - 可配置工作流 YAML 模板、动态调整风控门禁阈值、管理角色权限矩阵；
- *    - 拥有全局最高裁决权（Admin Override）：可跨环节审批或驳回任意阶段的门禁，并可随时调度总管 Agent 执行全局回退。
- * 2. 各环节专业领域员工 (`UserHierarchyTier.STAGE_SPECIALIST`)：
- *    - 拥有各自的专长领域（如 PM 产品经理、PD 体验设计师、Tech Lead 架构师、Engineer 研发工程师、QA 测试工程师、DA 数据分析师）；
- *    - 全体员工共享完整的工作流全景状态、阶段交付物明细、DAG 分支历史与审计账本（信息透明共享）；
- *    - 仅对自己专长领域的阶段门禁拥有直接签核/拍板权限（其他环节门禁为只读共享视图）。
+ * 1. 访客：未登录。只看对外首页和示例效果，进不了工作室、市集或别人的项目。
+ * 2. 成员 (`STAGE_SPECIALIST`)：登录后进入自己的工作室，可在配置市集里挑选 Agent 并组成自己的小队。
+ * 3. 管理员 (`PROJECT_ADMIN`)：在成员能力之外，管理账号层级、工作流规矩，并可代任其他成员。
  */
 
 import { AgentRole, WorkflowStageId } from './enums.ts';
@@ -50,6 +45,8 @@ export const SystemPermissionCode = {
   EXECUTE_SANDBOX_VERIFICATION: 'EXECUTE_SANDBOX_VERIFICATION',
   MANAGE_WORKFLOW_DSL_AND_GUARDRAILS: 'MANAGE_WORKFLOW_DSL_AND_GUARDRAILS',
   MANAGE_RBAC_POLICY: 'MANAGE_RBAC_POLICY',
+  /** 登录成员可进入配置市集，安装 Agent 并组成自己的小队 */
+  COMPOSE_SQUAD: 'COMPOSE_SQUAD',
 } as const;
 export type SystemPermissionCode = (typeof SystemPermissionCode)[keyof typeof SystemPermissionCode];
 

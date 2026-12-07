@@ -81,7 +81,7 @@ export function WorkspaceView({
 
   const inspectStage = (stageId: string, snapshotId?: string) =>
     openStageDrawer(
-      { state, perspective, openDrawer, submitDecision, postComment },
+      { state, perspective, openDrawer, submitDecision, postComment, apiClient },
       stageId,
       snapshotId,
     );

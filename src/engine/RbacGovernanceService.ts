@@ -53,12 +53,14 @@ export class RbacGovernanceService {
           SystemPermissionCode.CREATE_PROPOSAL,
           SystemPermissionCode.APPROVE_ASSIGNED_STAGE_GATE,
           SystemPermissionCode.INVOKE_SUPERVISOR_ROLLBACK,
+          SystemPermissionCode.COMPOSE_SQUAD,
         ];
       case SpecialistDomain.PRODUCT_DESIGN_UX:
         return [
           SystemPermissionCode.VIEW_SHARED_WORKFLOW,
           SystemPermissionCode.APPROVE_ASSIGNED_STAGE_GATE,
           SystemPermissionCode.INVOKE_SUPERVISOR_ROLLBACK,
+          SystemPermissionCode.COMPOSE_SQUAD,
         ];
       case SpecialistDomain.SYSTEM_ARCHITECTURE:
         return [
@@ -67,6 +69,7 @@ export class RbacGovernanceService {
           SystemPermissionCode.APPROVE_ASSIGNED_STAGE_GATE,
           SystemPermissionCode.INVOKE_SUPERVISOR_ROLLBACK,
           SystemPermissionCode.EXECUTE_SANDBOX_VERIFICATION,
+          SystemPermissionCode.COMPOSE_SQUAD,
         ];
       case SpecialistDomain.SOFTWARE_ENGINEERING:
       case SpecialistDomain.QUALITY_ASSURANCE:
@@ -75,12 +78,14 @@ export class RbacGovernanceService {
           SystemPermissionCode.APPROVE_ASSIGNED_STAGE_GATE,
           SystemPermissionCode.EXECUTE_SANDBOX_VERIFICATION,
           SystemPermissionCode.INVOKE_SUPERVISOR_ROLLBACK,
+          SystemPermissionCode.COMPOSE_SQUAD,
         ];
       case SpecialistDomain.DATA_ANALYTICS:
       default:
         return [
           SystemPermissionCode.VIEW_SHARED_WORKFLOW,
           SystemPermissionCode.APPROVE_ASSIGNED_STAGE_GATE,
+          SystemPermissionCode.COMPOSE_SQUAD,
         ];
     }
   }

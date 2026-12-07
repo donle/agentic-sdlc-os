@@ -13,16 +13,19 @@ import { moodFromState, personaFor, type AgentMood } from '../lib/agentPersona.t
 import type { PerspectiveState } from '../lib/perspective.ts';
 import { chineseStageTitle, humanizeText } from '../lib/plainLanguage.ts';
 import { openStageDrawer } from '../lib/stageDrawer.tsx';
+import type { WorkbenchApiClient } from '../WorkbenchApiClient.ts';
 import type { DashboardStateDto, NotificationDto, SnapshotRecordDto } from '../types.ts';
 
 export function DeliverablesView({
   state,
+  apiClient,
   perspective,
   submitDecision,
   postComment,
   openDrawer,
 }: {
   state: DashboardStateDto;
+  apiClient?: WorkbenchApiClient;
   perspective: PerspectiveState;
   submitDecision: (notif: NotificationDto, verdict: string, label: string, reason: string) => void;
   postComment: (stageId: string, content: string) => void;
@@ -49,7 +52,7 @@ export function DeliverablesView({
 
   const inspectStage = (stageId: string, snapshotId?: string) =>
     openStageDrawer(
-      { state, perspective, openDrawer, submitDecision, postComment },
+      { state, perspective, openDrawer, submitDecision, postComment, apiClient },
       stageId,
       snapshotId,
     );

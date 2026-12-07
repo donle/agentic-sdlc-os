@@ -16,6 +16,10 @@ import { ProjectProposalContract } from '../domain/contracts.ts';
 import { SystemPermissionCode } from '../domain/rbac.ts';
 import { BUILTIN_RECOMMENDED_SQUADS, getRecommendedSquadById } from '../domain/recommendedSquad.ts';
 import {
+  BUILTIN_MARKETPLACE_AGENTS,
+  BUILTIN_MARKETPLACE_SQUADS,
+} from '../domain/marketplaceCatalog.ts';
+import {
   DEFAULT_WORKFLOW_TOKEN_BUDGET,
   resolveDefaultTokenBudgetLimit,
   type WorkflowBlueprint,
@@ -44,6 +48,15 @@ function assertReadAccess(ctx: FrameworkRouteContext): void {
   }
 }
 
+function assertComposeAccess(ctx: FrameworkRouteContext): void {
+  if (process.env.AUTH_DISABLED !== 'true') {
+    ctx.orchestrator.rbacService.assertHasPermission(
+      ctx.actorUserId,
+      SystemPermissionCode.COMPOSE_SQUAD,
+    );
+  }
+}
+
 function assertManageAccess(ctx: FrameworkRouteContext): void {
   if (process.env.AUTH_DISABLED !== 'true') {
     ctx.orchestrator.rbacService.assertHasPermission(
@@ -65,6 +78,114 @@ export async function tryHandleFrameworkAssetRoute(ctx: FrameworkRouteContext): 
       ok: true,
       data: { plugins: orchestrator.pluginRegistry.listManifests() },
     });
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/api/marketplace/agents') {
+    assertReadAccess(ctx);
+    sendJson(res, 200, {
+      ok: true,
+      data: { agents: BUILTIN_MARKETPLACE_AGENTS },
+    });
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/api/marketplace/squads') {
+    assertReadAccess(ctx);
+    sendJson(res, 200, {
+      ok: true,
+      data: { squads: BUILTIN_MARKETPLACE_SQUADS },
+    });
+    return true;
+  }
+
+  const marketplaceAgentInstall = /^\/api\/marketplace\/agents\/([^/]+)\/install$/.exec(pathname);
+  if (method === 'POST' && marketplaceAgentInstall) {
+    assertComposeAccess(ctx);
+    const listingId = decodeURIComponent(marketplaceAgentInstall[1]);
+    try {
+      const agent = orchestrator.marketplace.installAgent(listingId);
+      orchestrator.persistFrameworkAssets();
+      sendJson(res, 200, { ok: true, data: { agent } });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '安装 Agent 失败';
+      sendJson(res, message.startsWith('未找到') ? 404 : 400, { ok: false, error: message });
+    }
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/marketplace/compose') {
+    assertComposeAccess(ctx);
+    const rawSlots = Array.isArray(body.slots) ? body.slots : [];
+    const slots = rawSlots.map((item) => {
+      const row = item as Record<string, unknown>;
+      return { slotId: String(row.slotId ?? ''), listingId: String(row.listingId ?? '') };
+    });
+    try {
+      const installed = orchestrator.marketplace.composeTeam({
+        name: String(body.name ?? ''),
+        slots,
+      });
+      orchestrator.persistFrameworkAssets();
+      sendJson(res, 200, { ok: true, data: installed });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '组成小队失败';
+      sendJson(res, message.startsWith('未找到') ? 404 : 400, { ok: false, error: message });
+    }
+    return true;
+  }
+
+  const marketplaceSquadInstall = /^\/api\/marketplace\/squads\/([^/]+)\/install$/.exec(pathname);
+  if (method === 'POST' && marketplaceSquadInstall) {
+    assertComposeAccess(ctx);
+    const listingId = decodeURIComponent(marketplaceSquadInstall[1]);
+    try {
+      const installed = orchestrator.marketplace.installSquad(listingId);
+      orchestrator.persistFrameworkAssets();
+      sendJson(res, 200, { ok: true, data: installed });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '安装小队失败';
+      sendJson(res, message.startsWith('未找到') ? 404 : 400, { ok: false, error: message });
+    }
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/api/teams') {
+    assertReadAccess(ctx);
+    sendJson(res, 200, {
+      ok: true,
+      data: { teams: orchestrator.teamConfigStore.listTeams() },
+    });
+    return true;
+  }
+
+  const teamItemMatch = /^\/api\/teams\/([^/]+)$/.exec(pathname);
+  if (teamItemMatch && (method === 'PUT' || method === 'DELETE')) {
+    assertComposeAccess(ctx);
+    const teamId = decodeURIComponent(teamItemMatch[1]);
+    try {
+      if (method === 'DELETE') {
+        orchestrator.marketplace.deleteTeam(teamId);
+        orchestrator.persistFrameworkAssets();
+        sendJson(res, 200, { ok: true, data: { deletedTeamId: teamId } });
+        return true;
+      }
+      const rawSlots = Array.isArray(body.slots) ? body.slots : undefined;
+      const slots = rawSlots?.map((item) => {
+        const row = item as Record<string, unknown>;
+        return { slotId: String(row.slotId ?? ''), agentId: String(row.agentId ?? '') };
+      });
+      const team = orchestrator.marketplace.updateTeam(teamId, {
+        ...(body.name !== undefined ? { name: String(body.name) } : {}),
+        ...(slots ? { slots } : {}),
+      });
+      orchestrator.persistFrameworkAssets();
+      const blueprint = orchestrator.blueprintStore.getBlueprint(team.blueprintId);
+      sendJson(res, 200, { ok: true, data: { team, blueprint } });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '更新小队失败';
+      sendJson(res, message.startsWith('未找到') ? 404 : 400, { ok: false, error: message });
+    }
     return true;
   }
 
