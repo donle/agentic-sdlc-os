@@ -1,9 +1,10 @@
 /**
  * @file WorkspaceView.tsx
- * @description 「今天」首页：
- * 1）上方全宽：暖光动漫工作室空间舞台（AnimeStudioStage），看清伙伴们谁在哪里、流向哪里、在聊什么；
- * 2）中间：3 格工作室今日轻概况胶囊（进度 / 轮到谁 / 最近一条动态）；
- * 3）下方双栏：左侧「现在轮到你」情景拍板台 + 右侧「问陈工」对话窗 & 工作室最新 3 条动态。
+ * @description 「今天」首页（可视化改版）：
+ * 1）上方全宽：暖光动漫工作室空间舞台，看清伙伴们谁在哪里、流向哪里；
+ * 2）紧接着一条「小队接力」：6 个动漫头像把整体流程画成一条看得懂的进度线；
+ * 3）下方双栏：左侧「现在轮到你」拍板台（少字、多图、后果可视化），
+ *    右侧「问陈工」对话窗与工作室刚刚发生的 3 条动态。
  */
 
 import { useMemo, useState } from 'react';
@@ -14,6 +15,7 @@ import { Buddy } from '../components/Buddy.tsx';
 import type { DrawerContent } from '../components/DetailDrawer.tsx';
 import { NowActionCard } from '../components/NowActionCard.tsx';
 import { PmDirectChatPanel } from '../components/PmDirectChatPanel.tsx';
+import { RelayRail } from '../components/RelayRail.tsx';
 import { personaFor } from '../lib/agentPersona.ts';
 import { beatForNode } from '../lib/deskBeat.ts';
 import { formatRelativeTime } from '../lib/display.ts';
@@ -58,26 +60,11 @@ export function WorkspaceView({
     [state.notifications],
   );
 
+  const latestNodes = useMemo(() => nodes.slice(-3).reverse(), [nodes]);
+
   if (!run) {
     return null;
   }
-
-  const pipeline = state.stagePipelineOrder ?? [];
-  const activeBranchSnaps = (run.snapshots ?? []).filter(
-    (s) => s.branchId === run.activeBranchId && s.state !== 'SUPERSEDED',
-  );
-  const doneCount =
-    run.status === 'COMPLETED'
-      ? pipeline.length
-      : activeBranchSnaps.filter(
-          (s) => s.state === 'APPROVED' || s.state === 'AUTO_APPROVED_LOW_RISK',
-        ).length;
-
-  const firstPending = pendingNotifications[0] ?? null;
-  const focusPersona = personaFor(firstPending?.stageId ?? run.currentStageId);
-  const latestNodes = nodes.slice(-3).reverse();
-  const latestNode = latestNodes[0] ?? null;
-  const latestBeat = latestNode ? beatForNode(latestNode) : null;
 
   const inspectStage = (stageId: string, snapshotId?: string) =>
     openStageDrawer(
@@ -112,44 +99,13 @@ export function WorkspaceView({
         onOpenDialogues={onOpenDialogues}
       />
 
-      {/* 工作室今日 3 格轻概况 */}
-      <div className="cz-pulse-grid" aria-label="今日工作概况">
-        <button type="button" className="cz-pulse-card" onClick={onOpenDeliverables}>
-          <span className="cz-pulse-kicker">整体进度</span>
-          <strong>
-            已走完 {doneCount} / {pipeline.length} 站
-          </strong>
-          <small>点我查看大家交出的全部文档 →</small>
-        </button>
+      <RelayRail
+        state={state}
+        onInspectStage={inspectStage}
+        onOpenDeliverables={onOpenDeliverables}
+        onOpenProcess={onOpenProcess}
+      />
 
-        <button
-          type="button"
-          className={`cz-pulse-card ${firstPending ? 'is-hot' : ''}`}
-          onClick={() => inspectStage(firstPending?.stageId ?? run.currentStageId)}
-        >
-          <span className="cz-pulse-kicker">{firstPending ? '现在等你点头' : '当前值守'}</span>
-          <strong>
-            {firstPending
-              ? `${focusPersona.personName} · 交来「${focusPersona.paperLabel}」`
-              : run.status === 'COMPLETED'
-                ? '全部都做完啦'
-                : `${focusPersona.personName}正在${focusPersona.doingLine}`}
-          </strong>
-          <small>点我直接看这一步详情 →</small>
-        </button>
-
-        <button type="button" className="cz-pulse-card" onClick={() => onOpenDialogues()}>
-          <span className="cz-pulse-kicker">总控与 AI 对话</span>
-          <strong>
-            {latestNode && latestBeat
-              ? `${latestNode.stageId ? personaFor(latestNode.stageId).personName : chineseRoleName(latestNode.fromRole)}：${latestBeat.did}`
-              : '查看总控派单与 AI 沟通'}
-          </strong>
-          <small>共 {nodes.length} 条记录 · 点开对话台 →</small>
-        </button>
-      </div>
-
-      {/* 下方双栏：左「现在轮到你」拍板 + 右「问陈工」与最新动态 */}
       <div className="cz-home-below">
         <div className="cz-home-left">
           <NowActionCard
@@ -176,41 +132,57 @@ export function WorkspaceView({
           />
 
           {latestNodes.length > 0 ? (
-            <section className="cz-mini-feed" aria-label="工作室最新动态">
-              <div className="cz-mini-feed-head">
-                <strong>工作室刚刚发生</strong>
+            <section className="cz-feed" aria-label="工作室最新动态">
+              <div className="cz-feed-head">
+                <span className="cz-feed-title">
+                  <i className="cz-feed-live" aria-hidden="true" />
+                  工作室刚发生
+                </span>
                 <button type="button" className="cz-btn-link" onClick={onOpenProcess}>
                   全部 {nodes.length} 条 →
                 </button>
               </div>
-              <div className="cz-mini-feed-list">
-                {latestNodes.map((n) => {
-                  const beat = beatForNode(n);
-                  const nodePersona = n.stageId ? personaFor(n.stageId) : null;
+              <ol className="cz-feed-list">
+                {latestNodes.map((node, index) => {
+                  const beat = beatForNode(node);
+                  const nodePersona = node.stageId ? personaFor(node.stageId) : null;
                   const actorName = nodePersona
                     ? nodePersona.personName
-                    : chineseRoleName(n.fromRole);
+                    : chineseRoleName(node.fromRole);
                   return (
-                    <button
-                      key={n.nodeId}
-                      type="button"
-                      className="cz-mini-feed-item"
-                      onClick={() => inspectStage(n.stageId, n.snapshotId)}
-                    >
-                      <Buddy roleOrStage={n.stageId || n.fromRole} mood="idle" size={34} />
-                      <div className="cz-mini-feed-text">
-                        <strong>
-                          {actorName}：{beat.did}
-                        </strong>
-                        <small>
-                          {beat.handed ? `交出「${beat.handed}」· ` : ''}
-                          {formatRelativeTime(n.timestampIso)}
-                        </small>
-                      </div>
-                    </button>
+                    <li key={node.nodeId} className={`cz-feed-item is-${beat.tone}`}>
+                      <span className="cz-feed-line" aria-hidden="true">
+                        <i className="cz-feed-dot" />
+                      </span>
+                      <button
+                        type="button"
+                        className="cz-feed-btn"
+                        onClick={() => inspectStage(node.stageId, node.snapshotId)}
+                        style={{ animationDelay: `${index * 70}ms` }}
+                      >
+                        <span className="cz-feed-face">
+                          <Buddy
+                            roleOrStage={node.stageId || node.fromRole}
+                            mood="idle"
+                            size={32}
+                          />
+                        </span>
+                        <span className="cz-feed-body">
+                          <strong>
+                            {actorName}
+                            <i aria-hidden="true">{beat.glyph}</i>
+                          </strong>
+                          <span>
+                            {beat.did}
+                            {beat.handed ? ` · 交出「${beat.handed}」` : ''}
+                          </span>
+                        </span>
+                        <time>{formatRelativeTime(node.timestampIso)}</time>
+                      </button>
+                    </li>
                   );
                 })}
-              </div>
+              </ol>
             </section>
           ) : null}
         </Stack>

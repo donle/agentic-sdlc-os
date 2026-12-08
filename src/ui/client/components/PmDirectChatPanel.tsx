@@ -1,7 +1,9 @@
 /**
  * @file PmDirectChatPanel.tsx
- * @description 「直接问陈工（产品经理）」全上下文对话栏（纯中文自然表达版）：
- * 陈工掌握团队全部交流记录、矛盾点与待确认事项，用户直接在这里提问或下达调整指令即可。
+ * @description 「直接问陈工（产品经理）」对话栏（紧凑可视化版）：
+ * - 头像更大、状态更清楚，开场白缩成两句大白话；
+ * - 常用问题变成带表情的快捷按钮，点一下就能问；
+ * - 输入框只留一行高度，整体不再像一面文字墙。
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -11,6 +13,12 @@ import { formatRelativeTime } from '../lib/display.ts';
 import { chineseStageTitle, humanizeText } from '../lib/plainLanguage.ts';
 import type { DashboardStateDto, PmCoordinationNodeDto } from '../types.ts';
 import { AgentAvatar } from './AgentAvatar.tsx';
+
+interface QuickPrompt {
+  readonly icon: string;
+  readonly label: string;
+  readonly prompt: string;
+}
 
 export function PmDirectChatPanel({
   state,
@@ -40,34 +48,34 @@ export function PmDirectChatPanel({
 
   const greetingText = useMemo(() => {
     if (!run) {
-      return '你好，我是产品经理陈工。新建一个项目后，我会统筹设计师、架构师、工程师、测试师和数据分析师一起推进。';
+      return '你好，我是陈工。开一个项目，我会把大家召集起来一起推进。';
     }
-    const activeSnaps = (run.snapshots ?? []).filter(
-      (s) => s.branchId === run.activeBranchId && s.state !== 'SUPERSEDED',
-    );
     if (pendingNotifs.length > 0) {
       const first = pendingNotifs[0];
-      const isCurrentConflict = first.category === 'CONFLICT_ARBITRATION_REQUIRED';
-      return `嗨，我是陈工！《${run.title}》的 ${nodes.length} 条团队交流我都完整记着。\n目前推进到「${chineseStageTitle(first.stageId)}」环节，${isCurrentConflict ? '团队在方案上存在一处分歧，' : '本环节结论与文档已备好，'}正等你审核确认。想了解来龙去脉，或让我转达调整意见给团队，直接在这告诉我～`;
+      const isConflict = first.category === 'CONFLICT_ARBITRATION_REQUIRED';
+      return isConflict
+        ? `我是陈工。现在卡在「${chineseStageTitle(first.stageId)}」，${personaFor(first.stageId).personName}和产品同事有点不同意见，你拍个板就好～`
+        : `我是陈工。这一站的成果已经备好，等你点个头就能继续往下走～`;
     }
     if (run.status === 'COMPLETED') {
-      return `嗨，我是陈工！《${run.title}》已经完成全部团队交付与验收（共记录 ${nodes.length} 条交流）。随时问我任意细节！`;
+      return '我是陈工。这次全部交付完成啦，想看哪一份成果、想问什么细节，直接告诉我～';
     }
-    return `嗨，我是陈工！《${run.title}》已完成 ${activeSnaps.length}/${state.stagePipelineOrder.length} 个环节，有任何问题随时问我～`;
-  }, [run, pendingNotifs, nodes.length, hasNegotiation, state.stagePipelineOrder.length]);
+    const currentPersona = personaFor(run.currentStageId);
+    return `我是陈工。${currentPersona.personName}正在${currentPersona.doingLine}，做好就送到你这里。`;
+  }, [run, pendingNotifs]);
 
-  const quickPrompts = useMemo(() => {
-    const list: string[] = [];
+  const quickPrompts = useMemo<ReadonlyArray<QuickPrompt>>(() => {
+    const list: QuickPrompt[] = [];
     if (hasNegotiation) {
-      list.push('团队产生了什么矛盾点？');
+      list.push({ icon: '💬', label: '有啥分歧？', prompt: '团队现在有什么分歧点？' });
     }
     if (pendingNotifs.length > 0) {
-      list.push('最后需要我确认什么？');
+      list.push({ icon: '✅', label: '要我干啥？', prompt: '最后需要我确认什么？' });
     } else {
-      list.push('现在整体进展到哪了？');
+      list.push({ icon: '📍', label: '到哪一步了？', prompt: '现在整体进展到哪了？' });
     }
-    list.push('设计师林工做了什么方案？');
-    list.push('让设计师把弹窗改成侧边抽屉重新设计');
+    list.push({ icon: '🎨', label: '林工做了啥？', prompt: '设计师林工做了什么方案？' });
+    list.push({ icon: '🛠', label: '让林工改一版', prompt: '让设计师改一版方案' });
     return list;
   }, [hasNegotiation, pendingNotifs.length]);
 
@@ -96,28 +104,31 @@ export function PmDirectChatPanel({
             size="md"
             mood={sending ? 'thinking' : pendingNotifs.length > 0 ? 'waiting' : 'working'}
             showMoodBadge
+            showSpeakingWaves={sending}
           />
-          <div>
+          <div className="pm-chat-id-text">
             <div className="pm-chat-name-row">
               <strong>{pmPersona.personName}</strong>
-              <span className="pm-chat-role-badge">产品经理 · 项目统筹</span>
+              <span className="pm-chat-role-badge">产品经理</span>
             </div>
             <div className="pm-chat-memory-hint">
-              记住全部 {nodes.length} 条团队交流与矛盾，随时提问或安排调整
+              <span className="pm-chat-brain" aria-hidden="true">
+                🧠
+              </span>
+              记得 {nodes.length} 条团队交流
             </div>
           </div>
         </div>
         <StatusChip tone="success" dot>
-          随时都在
+          在线
         </StatusChip>
       </div>
 
       <div className="pm-chat-messages" ref={scrollRef}>
         <div className="pm-msg-row pm-msg-row--pm">
-          <AgentAvatar roleOrStage="PM_AGENT" size="xs" />
           <div className="pm-msg-bubble pm-msg-bubble--pm">
             <div className="pm-msg-meta">
-              <strong>陈工（产品经理）</strong>
+              <strong>陈工</strong>
               <span>全流程记忆已同步</span>
             </div>
             <div className="pm-msg-text">{greetingText}</div>
@@ -136,7 +147,7 @@ export function PmDirectChatPanel({
                 className={`pm-msg-bubble ${isUser ? 'pm-msg-bubble--user' : 'pm-msg-bubble--pm'}`}
               >
                 <div className="pm-msg-meta">
-                  <strong>{isUser ? msg.actorLabel : '陈工（产品经理）'}</strong>
+                  <strong>{isUser ? msg.actorLabel : '陈工'}</strong>
                   <span>{formatRelativeTime(msg.createdAtIso)}</span>
                 </div>
                 {msg.actionSummary ? (
@@ -153,7 +164,7 @@ export function PmDirectChatPanel({
                         className="pm-ref-chip"
                         onClick={() => onSelectNode(msg.referencedNodeIds[0])}
                       >
-                        定位对应交流
+                        定位这条交流
                       </button>
                     ) : null}
                     {msg.referencedStageId ? (
@@ -162,7 +173,7 @@ export function PmDirectChatPanel({
                         className="pm-ref-chip"
                         onClick={() => onInspectStage(msg.referencedStageId!)}
                       >
-                        查看「{chineseStageTitle(msg.referencedStageId)}」详情 →
+                        看「{chineseStageTitle(msg.referencedStageId)}」 →
                       </button>
                     ) : null}
                   </div>
@@ -188,42 +199,43 @@ export function PmDirectChatPanel({
       </div>
 
       <div className="pm-quick-prompts">
-        {quickPrompts.map((prompt) => (
+        {quickPrompts.map((item) => (
           <button
-            key={prompt}
+            key={item.label}
             type="button"
             className="pm-quick-chip"
             disabled={sending}
-            onClick={() => void submit(prompt)}
+            onClick={() => void submit(item.prompt)}
           >
-            {prompt}
+            <span aria-hidden="true">{item.icon}</span>
+            {item.label}
           </button>
         ))}
       </div>
 
       <form
         className="pm-chat-composer"
-        onSubmit={(ev) => {
-          ev.preventDefault();
+        onSubmit={(event) => {
+          event.preventDefault();
           void submit(draft);
         }}
       >
         <PaperNote
-          rows={2}
+          rows={1}
           value={draft}
           onChange={setDraft}
-          onKeyDown={(ev) => {
-            if (ev.key === 'Enter' && !ev.shiftKey) {
-              ev.preventDefault();
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && !event.shiftKey) {
+              event.preventDefault();
               void submit(draft);
             }
           }}
-          placeholder="问陈工团队交流细节、矛盾点，或直接说「让设计师改成侧边抽屉重新设计」…"
+          placeholder="问陈工细节，或直接说「让林工改成侧边抽屉」…"
           disabled={sending}
           ariaLabel="发给陈工"
         />
         <div className="pm-chat-composer-footer">
-          <span className="pm-chat-tip">按回车即可发送</span>
+          <span className="pm-chat-tip">回车发送</span>
           <Button
             type="submit"
             size="sm"

@@ -186,17 +186,6 @@ export function AnimeStudioStage({
     return null;
   }
 
-  let doneCount = 0;
-  for (const sid of pipeline) {
-    const snap = activeSnapsByStage.get(sid);
-    if (
-      run.status === 'COMPLETED' ||
-      (snap && (snap.state === 'APPROVED' || snap.state === 'AUTO_APPROVED_LOW_RISK'))
-    ) {
-      doneCount += 1;
-    }
-  }
-
   const waitingStageId = Array.from(pendingStageSet)[0] ?? null;
   const activeNode = nodes[cursor] ?? null;
   const activeBeat = activeNode ? beatForNode(activeNode) : null;
@@ -225,10 +214,10 @@ export function AnimeStudioStage({
   const focusPersona = personaFor(waitingStageId ?? run.currentStageId);
   const subtitle =
     run.status === 'COMPLETED' && pendingStageSet.size === 0
-      ? `全部 ${pipeline.length} 位伙伴都交卷啦，点任意头像看各自成果`
+      ? `全部 ${pipeline.length} 位伙伴都交卷啦，点头像看成果`
       : pendingStageSet.size > 0
-        ? `${doneCount} 人已交卷，${focusPersona.personName}正举手等你确认`
-        : `正在第 ${Math.min(doneCount + 1, pipeline.length)}/${pipeline.length} 站，${focusPersona.personName}正在${focusPersona.doingLine}`;
+        ? `${focusPersona.personName}正举手等你确认`
+        : `${focusPersona.personName}正在${focusPersona.doingLine}`;
 
   const togglePlay = () => {
     if (nodes.length === 0) {
