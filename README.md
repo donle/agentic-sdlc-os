@@ -1,5 +1,7 @@
 # Agentic SDLC OS — AI 原生多智能体研发协同管理系统
 
+> **给后续 AI / 开发者的入口**：先读 [`KNOWLEDGE.md`](KNOWLEDGE.md)。这是当前实现知识库（用户模型、项目级 Agent、认领/门禁、API、持久化、已知问题与修改守则）；历史设计文档可能过期。
+
 一套面向 B 端团队单机私有化交付的 **可观测、可回滚、可审计的 AI 原生研发流水线操作系统（Agentic SDLC OS）**。系统不是“让多个 AI 自由聊天的对话工具”，而是通过**多智能体受限协商 + 全流程可控 DAG 状态机 + 团队多角色交叉审核与评论 + 总管 Agent 异常接管与分叉回退 + 全链路不可变审计账本**，完整覆盖从 **业务提案 (Stage 0) -> PM Agent (Stage 1) -> PD Agent (Stage 2) -> Tech Lead Agent (Stage 3a) -> Engineer Agent (Stage 3b) -> QA Agent (Stage 4) -> DA Agent (Stage 5)** 的端到端研发闭环。
 
 ---
