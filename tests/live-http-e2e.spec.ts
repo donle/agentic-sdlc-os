@@ -583,10 +583,7 @@ describe('P1-4 部署配置硬化与真实 TCP/OpenAI HTTP 端到端闭环测试
         body: JSON.stringify({
           username: 'qa_live_e2e',
           displayName: 'E2E 测试专员',
-          tier: 'STAGE_SPECIALIST',
-          specialistDomain: 'QUALITY_ASSURANCE',
-          counterpartAgentRole: 'QA_AGENT',
-          ownedStageIds: ['STAGE_4_QA'],
+          tier: 'MEMBER',
         }),
       });
       assert.equal(createUserRes.status, 201);

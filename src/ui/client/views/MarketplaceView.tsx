@@ -91,9 +91,9 @@ export function MarketplaceView({
   }, [filter, squadListings]);
 
   const slots = useMemo(() => {
-    return SLOT_ORDER.map((slotId) => agentListings.find((item) => item.composeSlotId === slotId)).filter(
-      (item): item is MarketplaceAgentListingDto => Boolean(item),
-    );
+    return SLOT_ORDER.map((slotId) =>
+      agentListings.find((item) => item.composeSlotId === slotId),
+    ).filter((item): item is MarketplaceAgentListingDto => Boolean(item));
   }, [agentListings]);
 
   const runId = state?.run?.runId ?? null;
@@ -201,7 +201,10 @@ export function MarketplaceView({
                 {visibleAgents.map((listing) => {
                   const picked = picks[listing.composeSlotId] === listing.listingId;
                   return (
-                    <article key={listing.listingId} className={`mk-card ${picked ? 'is-picked' : ''}`}>
+                    <article
+                      key={listing.listingId}
+                      className={`mk-card ${picked ? 'is-picked' : ''}`}
+                    >
                       <p className="mk-kicker">{CATEGORY_LABEL[listing.category]}</p>
                       <h4>{listing.name}</h4>
                       <p className="mk-tagline">{listing.tagline}</p>
@@ -231,7 +234,11 @@ export function MarketplaceView({
                                 type="button"
                                 className={`mk-tool ${open ? 'is-open' : ''}`}
                                 onClick={() =>
-                                  setOpenTool(open ? null : { listingId: listing.listingId, toolId: tool.toolId })
+                                  setOpenTool(
+                                    open
+                                      ? null
+                                      : { listingId: listing.listingId, toolId: tool.toolId },
+                                  )
                                 }
                               >
                                 {tool.name}
@@ -269,7 +276,7 @@ export function MarketplaceView({
           <h3>组合小队</h3>
           <p className="mk-copy">四个位置都选好之后，就能生成一份只属于你的小队。</p>
           <p className="mk-muted">
-            {state?.rbacContext?.currentUser.isProjectAdmin
+            {state?.rbacContext?.currentUser.isAdmin
               ? '你是管理员：可以组小队，也可以在「Team 与成员」里管理账号和层级。'
               : '你是成员：可以在这里组自己的小队。账号和层级由管理员负责。'}
           </p>

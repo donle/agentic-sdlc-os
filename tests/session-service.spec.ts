@@ -60,7 +60,7 @@ describe('F1 — SessionService 边界测试', () => {
       const user = svc.validate(login.token);
       assert.ok(user);
       assert.equal(user.userId, 'user-admin-01');
-      assert.equal(user.tier, 'PROJECT_ADMIN');
+      assert.equal(user.tier, 'ADMIN');
     });
 
     it('5. 伪造 token → null', () => {
@@ -165,10 +165,7 @@ describe('F1 — SessionService 边界测试', () => {
       const result = svc.createUser('user-admin-01', {
         username: 'newmember',
         displayName: '新成员',
-        tier: 'STAGE_SPECIALIST',
-        specialistDomain: 'SOFTWARE_ENGINEERING',
-        counterpartAgentRole: 'ENGINEER_AGENT',
-        ownedStageIds: ['STAGE_3B_ENGINEER'],
+        tier: 'MEMBER',
       });
       assert.equal(result.ok, true);
       assert.ok(result.tempPassword);
@@ -181,10 +178,7 @@ describe('F1 — SessionService 边界测试', () => {
       const result = svc.createUser('user-admin-01', {
         username: 'pm',
         displayName: '重复',
-        tier: 'STAGE_SPECIALIST',
-        specialistDomain: 'PRODUCT_MANAGEMENT',
-        counterpartAgentRole: 'PM_AGENT',
-        ownedStageIds: [],
+        tier: 'MEMBER',
       });
       assert.equal(result.ok, false);
       assert.ok(result.reason?.includes('已存在'));
@@ -197,14 +191,24 @@ describe('F1 — SessionService 边界测试', () => {
       assert.ok(result.reason?.includes('最后一个'));
     });
 
+    it('15b. 非法 status 值 → 拒绝且不影响管理员继续登录', () => {
+      const result = svc.updateUser('user-admin-01', 'user-pm-01', {
+        status: 'FOO' as unknown as 'ACTIVE',
+      });
+      assert.equal(result.ok, false);
+      assert.ok(result.reason?.includes('ACTIVE'));
+
+      const stillAdmin = svc.login('admin', 'admin');
+      assert.equal(stillAdmin.ok, true);
+      const stillPm = svc.login('pm', 'pm');
+      assert.equal(stillPm.ok, true);
+    });
+
     it('16. 非管理员尝试创建用户 → 403', () => {
       const result = svc.createUser('user-pm-01', {
         username: 'hacker',
         displayName: 'Hacker',
-        tier: 'STAGE_SPECIALIST',
-        specialistDomain: 'SOFTWARE_ENGINEERING',
-        counterpartAgentRole: 'ENGINEER_AGENT',
-        ownedStageIds: [],
+        tier: 'MEMBER',
       });
       assert.equal(result.ok, false);
       assert.ok(result.reason?.includes('管理员'));
@@ -248,9 +252,9 @@ describe('F1 — SessionService 边界测试', () => {
       assert.equal(svc.validate(sessionB.token), null, '同一用户的其他设备会话必须被吊销');
     });
 
-    it('20. 禁止降级最后一个 ACTIVE 管理员为 STAGE_SPECIALIST', () => {
+    it('20. 禁止降级最后一个 ACTIVE 管理员为 MEMBER', () => {
       const result = svc.updateUser('user-admin-01', 'user-admin-01', {
-        tier: 'STAGE_SPECIALIST',
+        tier: 'MEMBER',
       });
       assert.equal(result.ok, false);
       assert.ok(result.reason?.includes('最后一个'));
@@ -546,10 +550,7 @@ describe('F1/F2 — WorkbenchHttpServer 认证与路由权限守卫（进程内 
       const created = server.sessionService.createUser('user-admin-01', {
         username: 'qa_new',
         displayName: '新测试员',
-        tier: 'STAGE_SPECIALIST',
-        specialistDomain: 'QUALITY_ASSURANCE',
-        counterpartAgentRole: 'QA_AGENT',
-        ownedStageIds: ['STAGE_4_QA'],
+        tier: 'MEMBER',
       });
       assert.equal(created.ok, true);
       assert.ok(created.user);
@@ -596,6 +597,14 @@ describe('F1/F2 — WorkbenchHttpServer 认证与路由权限守卫（进程内 
         body: { oldPassword: 'admin', newPassword: 'AdminNewPassword1' },
       });
 
+      const admin2 = server.sessionService.createUser('user-admin-01', {
+        username: 'admin2',
+        displayName: '副管理员',
+        tier: 'ADMIN',
+      });
+      assert.equal(admin2.ok, true);
+      const admin2Id = admin2.user!.userId;
+
       const pdLogin = await dispatchInProcess(server, {
         method: 'POST',
         url: '/api/auth/login',
@@ -616,7 +625,7 @@ describe('F1/F2 — WorkbenchHttpServer 认证与路由权限守卫（进程内 
         method: 'POST',
         url: '/api/auth/act-as',
         headers: { cookie: pdNormalCookie },
-        body: { targetUserId: 'user-pm-01' },
+        body: { targetUserId: admin2Id },
       });
       assert.equal(pdTryActAs.statusCode, 403);
 
@@ -636,7 +645,7 @@ describe('F1/F2 — WorkbenchHttpServer 认证与路由权限守卫（进程内 
         method: 'POST',
         url: '/api/auth/act-as',
         headers: { cookie: actPdCookie },
-        body: { targetUserId: 'user-pm-01' },
+        body: { targetUserId: admin2Id },
       });
       assert.equal(actPmRes.statusCode, 200, '在非管理员替身态下管理员必须可以继续切换角色');
       const actPmCookie = `sdlc_session=${

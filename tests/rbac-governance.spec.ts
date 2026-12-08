@@ -1,8 +1,8 @@
 /**
  * @file rbac-governance.spec.ts
  * @description 企业级多角色权限治理 (RBAC) 功能与结构测试：
- * 验证顶层管理员 (`PROJECT_ADMIN`) 与各环节专长员工 (`STAGE_SPECIALIST`: PM / PD / TechLead / Engineer / QA / DA)
- * 的共享工作流视图透明性、专长领域门禁签核校验、越权拦截以及管理员最高权限 Override 与全局治理。
+ * 验证管理员 (`ADMIN`) 与普通成员 (`MEMBER`) 的共享工作流视图透明性、
+ * 成员门禁越权拦截以及管理员最高权限 Override 与全局治理。
  */
 
 import * as assert from 'node:assert/strict';
@@ -19,7 +19,7 @@ import { SessionService } from '../src/server/auth/SessionService.ts';
 import { withTestWorkspace } from './helpers/testIsolation.ts';
 
 describe('Block 6 — 企业级多层级用户 RBAC 与最高管理员治理测试套件', () => {
-  it('1. 所有环节员工均应共享完整工作流视图，但仅专长领域负责人或顶层管理员可签核对应阶段门禁', async () => {
+  it('1. 所有成员均可共享完整工作流视图，但只有管理员可签核阶段门禁', async () => {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentic-sdlc-rbac-'));
     try {
       const orchestrator = new WorkflowOrchestratorFacade({
@@ -63,41 +63,41 @@ describe('Block 6 — 企业级多层级用户 RBAC 与最高管理员治理测�
         /RBAC 权限拦截/,
       );
 
-      // PD 专长设计师 (user-pd-01) 属于 Stage 2 领域负责人，拍板应成功通过并推进到 Stage 3a (Tech Spec DDL 门禁)
+      // 普通成员 (user-pd-01) 即使具备设计背景，也不再拥有阶段归属权，拍板应被拦截
+      await assert.rejects(
+        orchestrator.submitHumanGateDecision({
+          runId: runState.runId,
+          snapshotId: stage2Snap.snapshotId,
+          reviewerActor: '林工',
+          actorUserId: 'user-pd-01',
+          verdict: DecisionVerdict.ARBITRATE_OPTION_A,
+          comment: '普通成员尝试拍板 Stage 2 门禁',
+        }),
+        /RBAC 权限拦截/,
+      );
+
+      // 管理员 (user-admin-01) 可跨阶段签核 Stage 2 门禁
       await orchestrator.submitHumanGateDecision({
         runId: runState.runId,
         snapshotId: stage2Snap.snapshotId,
-        reviewerActor: '林工 (PD/UX)',
-        actorUserId: 'user-pd-01',
+        reviewerActor: '王总管',
+        actorUserId: 'user-admin-01',
         verdict: DecisionVerdict.ARBITRATE_OPTION_A,
-        comment: 'PD 专长设计师确认采用双栏抽屉组件规范',
+        comment: '管理员确认采用双栏抽屉组件规范',
       });
 
       assert.equal(runState.getCurrentStageId(), WorkflowStageId.STAGE_3A_TECH_SPEC);
       const stage3aSnap = runState.getLatestSnapshotOnActiveBranch();
       assert.ok(stage3aSnap);
 
-      // PM 员工 (user-pm-01) 尝试签核 Stage 3a 架构师 DDL 门禁，应被 RBAC 拦截
-      await assert.rejects(
-        orchestrator.submitHumanGateDecision({
-          runId: runState.runId,
-          snapshotId: stage3aSnap.snapshotId,
-          reviewerActor: '陈工 (PM)',
-          actorUserId: 'user-pm-01',
-          verdict: DecisionVerdict.APPROVE,
-          comment: 'PM 尝试越权签核数据库 DDL',
-        }),
-        /RBAC 权限拦截/,
-      );
-
-      // 顶层管理员 (user-admin-01) 拥有最高权限 (Admin Override)，可跨阶段签核 Stage 3a 并推进至 Stage 4 QA
+      // 管理员继续签核 Stage 3a 并推进至 Stage 4 QA
       await orchestrator.submitHumanGateDecision({
         runId: runState.runId,
         snapshotId: stage3aSnap.snapshotId,
         reviewerActor: '王总管',
         actorUserId: 'user-admin-01',
         verdict: DecisionVerdict.APPROVE,
-        comment: '最高管理员紧急签核架构 DDL 门禁',
+        comment: '管理员紧急签核架构 DDL 门禁',
       });
 
       assert.equal(runState.getCurrentStageId(), WorkflowStageId.STAGE_4_QA);
@@ -106,7 +106,7 @@ describe('Block 6 — 企业级多层级用户 RBAC 与最高管理员治理测�
     }
   });
 
-  it('2. 仅顶层管理员 (PROJECT_ADMIN) 可修改全局工作流治理参数，普通专长员工调用将被拦截', async () => {
+  it('2. 仅管理员 (ADMIN) 可修改全局工作流治理参数，普通成员调用将被拦截', async () => {
     await withTestWorkspace('rbac-admin-', (ws) => {
       const orchestrator = new WorkflowOrchestratorFacade({
         persistenceDir: ws.persistenceDir,
@@ -115,8 +115,8 @@ describe('Block 6 — 企业级多层级用户 RBAC 与最高管理员治理测�
       const adminUser = orchestrator.rbacService.getUserOrThrow('user-admin-01');
       const engUser = orchestrator.rbacService.getUserOrThrow('user-eng-01');
 
-      assert.equal(adminUser.tier, UserHierarchyTier.PROJECT_ADMIN);
-      assert.equal(engUser.tier, UserHierarchyTier.STAGE_SPECIALIST);
+      assert.equal(adminUser.tier, UserHierarchyTier.ADMIN);
+      assert.equal(engUser.tier, UserHierarchyTier.MEMBER);
 
       assert.throws(() => {
         orchestrator.updateAdminGovernanceConfig({
@@ -177,7 +177,7 @@ describe('Block 6 — 企业级多层级用户 RBAC 与最高管理员治理测�
         actorUserId: 'user-eng-01',
         content: '建议抽屉组件宽度固定为 560px，方便嵌入权限矩阵子表格。',
       });
-      assert.equal(added.authorName, '刘工 (Engineer)');
+      assert.equal(added.authorName, '刘工');
 
       const stage2Comments = orchestrator.getTeamComments(
         runState.runId,
@@ -221,24 +221,21 @@ describe('Block 6 — 企业级多层级用户 RBAC 与最高管理员治理测�
         );
       }, /RBAC 权限拦截/);
 
-      // 2) 新建专长员工 (usr_xxx) 同步进 RBAC：仅可签核其负责阶段，不可越权
+      // 2) 新建普通成员 (usr_xxx) 同步进 RBAC：只能查看，不可签核
       const created = sessionSvc.createUser('user-admin-01', {
-        username: 'arch_new',
-        displayName: '林架构',
-        tier: 'STAGE_SPECIALIST',
-        specialistDomain: 'SYSTEM_ARCHITECTURE',
-        counterpartAgentRole: 'TECH_LEAD_AGENT',
-        ownedStageIds: [WorkflowStageId.STAGE_3A_TECH_SPEC],
+        username: 'member_new',
+        displayName: '林成员',
+        tier: 'MEMBER',
       });
       assert.equal(created.ok, true);
       const newUserId = created.user!.userId;
 
-      assert.doesNotThrow(() => {
+      assert.throws(() => {
         orchestrator.rbacService.assertCanApproveStageGate(
           newUserId,
           WorkflowStageId.STAGE_3A_TECH_SPEC,
         );
-      });
+      }, /RBAC 权限拦截/);
       assert.throws(() => {
         orchestrator.rbacService.assertCanApproveStageGate(newUserId, WorkflowStageId.STAGE_2_PD);
       }, /RBAC 权限拦截/);
@@ -246,15 +243,7 @@ describe('Block 6 — 企业级多层级用户 RBAC 与最高管理员治理测�
         orchestrator.rbacService.assertIsProjectAdmin(newUserId);
       }, /RBAC 最高权限拦截/);
 
-      // 3) 修改负责阶段实时生效；停用账号立即吊销 RBAC 权限
-      const updated = sessionSvc.updateUser('user-admin-01', newUserId, {
-        ownedStageIds: [WorkflowStageId.STAGE_2_PD],
-      });
-      assert.equal(updated.ok, true);
-      assert.doesNotThrow(() => {
-        orchestrator.rbacService.assertCanApproveStageGate(newUserId, WorkflowStageId.STAGE_2_PD);
-      });
-
+      // 3) 停用账号立即吊销 RBAC 权限
       sessionSvc.updateUser('user-admin-01', newUserId, { status: 'DISABLED' });
       assert.throws(() => {
         orchestrator.rbacService.assertCanApproveStageGate(newUserId, WorkflowStageId.STAGE_2_PD);

@@ -13,6 +13,7 @@ import {
   validateAgentProfile,
 } from '../../domain/agentProfile.ts';
 import { AgentRole, ModelRoutingTier } from '../../domain/enums.ts';
+import { isProjectScopedAgentId } from '../../domain/project.ts';
 
 export class AgentConfigStore {
   private readonly profiles = new Map<string, AgentProfile>();
@@ -259,6 +260,9 @@ export class AgentConfigStore {
 
   public findByLegacyRole(roleCode: string): AgentProfile | undefined {
     for (const p of this.profiles.values()) {
+      if (isProjectScopedAgentId(p.agentId)) {
+        continue;
+      }
       if (p.legacyRoleCode === roleCode || p.agentId === roleCode) {
         return p;
       }
@@ -272,6 +276,13 @@ export class AgentConfigStore {
       return all.filter((p) => p.status === filter.status);
     }
     return all;
+  }
+
+  /** 可复用目录：排除只属于某个项目的 Agent 副本。 */
+  public listCatalogProfiles(filter?: {
+    status?: AgentProfileStatus;
+  }): ReadonlyArray<AgentProfile> {
+    return this.listProfiles(filter).filter((profile) => !isProjectScopedAgentId(profile.agentId));
   }
 
   public updateStatus(agentId: string, status: AgentProfileStatus): AgentProfile {

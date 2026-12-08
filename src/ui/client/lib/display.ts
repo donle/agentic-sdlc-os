@@ -138,6 +138,7 @@ const AUDIT_ACTOR_ICONS: Record<string, string> = {
   AGENT_: '🤖',
   NOTIFICATION_: '🔔',
   VERDICT_: '🧑‍⚖️',
+  USER_: '🧑‍💻',
 };
 
 export function auditActorIcon(actionType: string): string {

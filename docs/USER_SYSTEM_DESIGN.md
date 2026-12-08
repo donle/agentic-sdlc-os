@@ -1,5 +1,9 @@
 # 用户系统设计（账号 / 认证 / RBAC / API / 前端交互 / 数据库）
 
+> [!WARNING]
+> **2026-12-08 用户模型变更**：用户系统已改为 `ADMIN | MEMBER` 两级。`STAGE_SPECIALIST`、`specialistDomain`、`counterpartAgentRole`、`ownedStageIds` 以及“按人类负责阶段审批”的设计已被移除。
+> Agent 岗位属于 `AgentProfile` / `AgentTeam`；项目由管理员创建，项目内 Agent 由普通成员认领，认领人在该项目内管理 Agent 配置并参与门禁。下文关于“专长员工/阶段归属”的段落仅保留为历史设计记录，不再代表当前实现。
+
 > [!IMPORTANT]
 > 本文档是 `BACKEND_TODO.md` F1/F2 与 `BACKEND_TODO_DESIGN.md` 中"用户系统"部分的**完整设计定稿**，
 > 覆盖：领域模型与数据库、认证与会话、全部 API 契约、前端交互逻辑、边界检测清单、可扩展性演进。

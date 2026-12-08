@@ -12,6 +12,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 
 import type { PgAsyncSqlExecutor, PgSqlExecutor } from '../../engine/pg/PgPersistenceDriver.ts';
+import { normalizeUserTier } from '../../domain/rbac.ts';
 
 export interface AuthUserRecord {
   userId: string;
@@ -21,11 +22,8 @@ export interface AuthUserRecord {
   department: string;
   teamId?: string;
   teamName?: string;
-  tier: 'PROJECT_ADMIN' | 'STAGE_SPECIALIST';
-  specialistDomain: string;
-  counterpartAgentRole: string;
+  tier: 'ADMIN' | 'MEMBER';
   avatarBadge: string;
-  ownedStageIds: string[];
   passwordHash: string;
   mustChangePassword: boolean;
   status: 'ACTIVE' | 'DISABLED';
@@ -98,15 +96,13 @@ export function buildUpsertUserSql(users: ReadonlyArray<AuthUserRecord>): string
         ? Math.floor(user.failedLoginCount)
         : 0;
     const lockedUntilSql = safeTimestampLiteral(user.lockedUntil);
+    // specialist_domain / counterpart_agent_role 是历史 PG 列（NOT NULL）。
+    // 用户模型已不再使用 Agent 岗位字段，这里写入占位值以兼容旧 schema；
+    // 新部署可后续迁移为可空列或直接删除。
     lines.push(
-      `INSERT INTO users (id, username, display_name, job_title, department, tier, specialist_domain, counterpart_agent_role, avatar_badge, password_hash, must_change_password, status, failed_login_count, locked_until, updated_at) VALUES ('${escapeSql(user.userId)}', '${escapeSql(user.username)}', '${escapeSql(user.displayName)}', '${escapeSql(user.jobTitle)}', '${escapeSql(user.department)}', '${escapeSql(user.tier)}', '${escapeSql(user.specialistDomain)}', '${escapeSql(user.counterpartAgentRole)}', '${escapeSql(user.avatarBadge)}', '${escapeSql(user.passwordHash)}', ${user.mustChangePassword ? 'TRUE' : 'FALSE'}, '${escapeSql(user.status)}', ${failedCount}, ${lockedUntilSql}, NOW()) ON CONFLICT (id) DO UPDATE SET username = EXCLUDED.username, display_name = EXCLUDED.display_name, job_title = EXCLUDED.job_title, department = EXCLUDED.department, tier = EXCLUDED.tier, specialist_domain = EXCLUDED.specialist_domain, counterpart_agent_role = EXCLUDED.counterpart_agent_role, avatar_badge = EXCLUDED.avatar_badge, password_hash = EXCLUDED.password_hash, must_change_password = EXCLUDED.must_change_password, status = EXCLUDED.status, failed_login_count = EXCLUDED.failed_login_count, locked_until = EXCLUDED.locked_until, updated_at = NOW();`,
+      `INSERT INTO users (id, username, display_name, job_title, department, tier, specialist_domain, counterpart_agent_role, avatar_badge, password_hash, must_change_password, status, failed_login_count, locked_until, updated_at) VALUES ('${escapeSql(user.userId)}', '${escapeSql(user.username)}', '${escapeSql(user.displayName)}', '${escapeSql(user.jobTitle)}', '${escapeSql(user.department)}', '${escapeSql(user.tier)}', 'NONE', 'NONE', '${escapeSql(user.avatarBadge)}', '${escapeSql(user.passwordHash)}', ${user.mustChangePassword ? 'TRUE' : 'FALSE'}, '${escapeSql(user.status)}', ${failedCount}, ${lockedUntilSql}, NOW()) ON CONFLICT (id) DO UPDATE SET username = EXCLUDED.username, display_name = EXCLUDED.display_name, job_title = EXCLUDED.job_title, department = EXCLUDED.department, tier = EXCLUDED.tier, specialist_domain = EXCLUDED.specialist_domain, counterpart_agent_role = EXCLUDED.counterpart_agent_role, avatar_badge = EXCLUDED.avatar_badge, password_hash = EXCLUDED.password_hash, must_change_password = EXCLUDED.must_change_password, status = EXCLUDED.status, failed_login_count = EXCLUDED.failed_login_count, locked_until = EXCLUDED.locked_until, updated_at = NOW();`,
     );
     lines.push(`DELETE FROM user_owned_stages WHERE user_id = '${escapeSql(user.userId)}';`);
-    for (const stageId of user.ownedStageIds) {
-      lines.push(
-        `INSERT INTO user_owned_stages (user_id, stage_id) VALUES ('${escapeSql(user.userId)}', '${escapeSql(stageId)}') ON CONFLICT (user_id, stage_id) DO NOTHING;`,
-      );
-    }
   }
   lines.push('COMMIT;');
   return lines.join('\n');
@@ -248,14 +244,14 @@ export class JsonUserStore implements UserStore {
   }
 
   public saveAllUsers(users: ReadonlyArray<AuthUserRecord>): void {
-    this.usersCache = users.map((u) => ({ ...u, ownedStageIds: [...u.ownedStageIds] }));
+    this.usersCache = users.map((u) => ({ ...u }));
     this.ensureDir(this.usersFilePath);
     fs.writeFileSync(this.usersFilePath, JSON.stringify(this.usersCache, null, 2), 'utf-8');
   }
 
   public upsertUser(user: AuthUserRecord): void {
     const idx = this.usersCache.findIndex((u) => u.userId === user.userId);
-    const copy: AuthUserRecord = { ...user, ownedStageIds: [...user.ownedStageIds] };
+    const copy: AuthUserRecord = { ...user };
     if (idx >= 0) {
       this.usersCache[idx] = copy;
     } else {
@@ -520,19 +516,12 @@ SELECT COALESCE(json_agg(json_build_object(
   'jobTitle', u.job_title,
   'department', u.department,
   'tier', u.tier,
-  'specialistDomain', u.specialist_domain,
-  'counterpartAgentRole', u.counterpart_agent_role,
   'avatarBadge', u.avatar_badge,
   'passwordHash', u.password_hash,
   'mustChangePassword', u.must_change_password,
   'status', u.status,
   'failedLoginCount', u.failed_login_count,
-  'lockedUntil', u.locked_until,
-  'ownedStageIds', COALESCE((
-    SELECT json_agg(s.stage_id ORDER BY s.stage_id)
-    FROM user_owned_stages s
-    WHERE s.user_id = u.id
-  ), '[]'::json)
+  'lockedUntil', u.locked_until
 ) ORDER BY u.created_at ASC, u.id ASC), '[]'::json)::text
 FROM users u;
 `.trim();
@@ -551,11 +540,8 @@ FROM users u;
         displayName: String(r.displayName),
         jobTitle: String(r.jobTitle),
         department: String(r.department ?? ''),
-        tier: r.tier === 'PROJECT_ADMIN' ? 'PROJECT_ADMIN' : 'STAGE_SPECIALIST',
-        specialistDomain: String(r.specialistDomain),
-        counterpartAgentRole: String(r.counterpartAgentRole),
+        tier: normalizeUserTier((r as unknown as Record<string, unknown>).tier),
         avatarBadge: String(r.avatarBadge ?? '👤'),
-        ownedStageIds: Array.isArray(r.ownedStageIds) ? r.ownedStageIds.map(String) : [],
         passwordHash: String(r.passwordHash),
         mustChangePassword: Boolean(r.mustChangePassword),
         status: r.status === 'DISABLED' ? 'DISABLED' : 'ACTIVE',

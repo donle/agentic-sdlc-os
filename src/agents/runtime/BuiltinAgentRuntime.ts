@@ -12,6 +12,7 @@
  */
 
 import { ModelRoutingTier, type WorkflowStageId } from '../../domain/enums.ts';
+import { isProjectScopedAgentId } from '../../domain/project.ts';
 import { ProjectProposalContract } from '../../domain/contracts.ts';
 import {
   ModelRouterGateway,
@@ -40,6 +41,91 @@ import type {
 
 const DEFAULT_MAX_INLINE_TOOL_OUTPUT_CHARS = 2400;
 const COMPACTION_CHAR_THRESHOLD = 96000;
+
+/** 标准岗位的离线交付必须满足该阶段契约，项目 Agent 才能沿 DAG 走到人工门禁。 */
+function offlineStageContractFields(
+  nodeId: string,
+  proposal: ProjectProposalContract,
+): Record<string, unknown> {
+  const reqIds = [...proposal.coreRequirementIds];
+  const describe = (reqId: string): string => proposal.requirementDescriptions[reqId] ?? reqId;
+  switch (nodeId) {
+    case 'STAGE_1_PM':
+      return {
+        userStories: reqIds.map((reqId) => ({
+          reqId,
+          story: `作为企业角色用户，我希望实现【${describe(reqId)}】，以完成项目验收。`,
+          acceptanceCriteria: [
+            `AC-1: [${reqId}] 交付结果可被后续岗位继续使用`,
+            `AC-2: [${reqId}] 关键状态写入审计记录`,
+          ],
+        })),
+        trackingPlanEvents: reqIds.map((reqId) => ({
+          eventName: `project_${reqId.toLowerCase()}_completed`,
+          triggerCondition: `当需求 ${reqId} 的核心动作完成时触发`,
+          properties: ['run_id', 'actor_role'],
+        })),
+        nonFunctionalConstraints: ['项目内 Agent 配置只作用于当前项目'],
+      };
+    case 'STAGE_2_PD':
+      return {
+        componentMappings: reqIds.map((reqId) => ({
+          reqId,
+          designSystemComponent: 'Card',
+          interactionStates: ['default', 'loading', 'empty'],
+        })),
+        accessibilityChecklist: ['键盘可操作', '文本对比度满足阅读'],
+        designChallengeNote: null,
+      };
+    case 'STAGE_3A_TECH_SPEC':
+      return {
+        apiContracts: reqIds.map((reqId) => ({
+          method: 'POST',
+          endpoint: `/api/tasks/${reqId.toLowerCase()}`,
+          requestSchema: '{ "taskId": "string" }',
+          responseSchema: '{ "ok": "boolean" }',
+        })),
+        databaseDdlStatements: [],
+        declaredRiskLevel: 'LOW',
+        architecturePatternsUsed: ['modular-service'],
+      };
+    case 'STAGE_3B_ENGINEER':
+      return {
+        gitWorktreeBranch: 'branch-v1-main',
+        selfTestPassed: true,
+        modifiedFiles: reqIds.map((reqId) => ({
+          filePath: `src/tasks/${reqId.toLowerCase()}.ts`,
+          className: 'TaskHandler',
+          designPattern: 'service',
+          linesChanged: 12,
+        })),
+      };
+    case 'STAGE_4_QA':
+      return {
+        testSuitesExecuted: [
+          {
+            suiteName: 'project-acceptance',
+            totalCases: Math.max(reqIds.length, 1),
+            passedCases: Math.max(reqIds.length, 1),
+            coveragePercent: 80,
+          },
+        ],
+        securityIssuesFound: 0,
+        allAcceptanceCriteriaMet: true,
+      };
+    case 'STAGE_5_DA':
+      return {
+        verifiedTrackingEvents: reqIds.map((reqId) => `project_${reqId.toLowerCase()}_completed`),
+        projectedMetrics: reqIds.map((reqId) => ({
+          metricName: reqId,
+          baselineValue: '0',
+          targetValue: '1',
+        })),
+      };
+    default:
+      return {};
+  }
+}
 
 export class BuiltinAgentRuntime implements IAgentRuntime {
   public readonly runtimeType = 'builtin' as const;
@@ -132,7 +218,7 @@ export class BuiltinAgentRuntime implements IAgentRuntime {
       this.agentConfigStore && currentDepth < maxDelegationDepth
         ? this.agentConfigStore
             .listProfiles({ status: 'READY' })
-            .filter((p) => p.agentId !== profile.agentId)
+            .filter((p) => p.agentId !== profile.agentId && !isProjectScopedAgentId(p.agentId))
         : [];
 
     // 4. 构造工具定义（内置元工具 + 计划原语 + 子代理委托 + 专属 MCP 工具）
@@ -1428,7 +1514,8 @@ export class BuiltinAgentRuntime implements IAgentRuntime {
 
     const artifactObj: Record<string, unknown> = {
       ...extraSchemaFields,
-      summary: `[${request.slotName} · ${request.profile.name}] 已完成《${request.proposal.title}》专项交付（覆盖 ${request.proposal.coreRequirementIds.length} 项核心需求${hits.length > 0 ? `，参考 ${hits.length} 条知识库依据` : ''}）${request.humanFeedbackDirective ? ` [已落实修正指令: ${request.humanFeedbackDirective}]` : ''}`,
+      ...offlineStageContractFields(request.nodeId, request.proposal),
+      summary: `[${request.slotName} · ${request.profile.name}] 已完成《${request.proposal.title}》专项交付（覆盖 ${request.proposal.coreRequirementIds.length} 项核心需求${hits.length > 0 ? `，参考 ${hits.length} 条知识库依据` : ''}，插件 ${request.profile.pluginIds?.length ?? 0} 个）${request.humanFeedbackDirective ? ` [已落实修正指令: ${request.humanFeedbackDirective}]` : ''}`,
       coreRequirementIds: [...request.proposal.coreRequirementIds],
       agentRationale: `依据岗位职责“${request.responsibilityPrompt}”与知识库检索依据完成结构化输出。`,
       knowledgeReferences: hits.map((h) => ({

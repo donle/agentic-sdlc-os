@@ -288,7 +288,7 @@ export function humanizeText(raw?: string | null): string {
     .replace(/(?<![A-Za-z0-9_])DAG(?![A-Za-z0-9_])/g, '流程')
     .replace(/User\s*Stories/gi, '用户需求点')
     .replace(/Tracking\s*Plan/gi, '数据统计方案')
-    .replace(/\bAgent\b/gi, '成员')
+    .replace(/proj_[A-Za-z0-9_-]+/g, '')
     .replace(/方案\s*A/g, '方案一')
     .replace(/方案\s*B/g, '方案二')
     .replace(/A\/B/g, '备选方案');

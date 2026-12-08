@@ -3,7 +3,7 @@
  * @description 面向对象封装的企业级多角色 AI 研发协同操作系统服务端 (WorkbenchHttpServer)。
  *
  * 职责：
- * 1. 支持多层级 RBAC 用户会话识别（通过 `X-Actor-Id` 请求头或 `actorId` 参数区分顶层管理员 `PROJECT_ADMIN` 与各环节领域专家 `STAGE_SPECIALIST`）；
+ * 1. 支持两级用户身份（管理员 ADMIN / 普通成员 MEMBER）与会话识别；
  * 2. 提供完整的企业级 REST API 与 SSE (`GET /api/events/stream`) 实时流推送：
  *    - `GET /api/state`：获取全局共享工作流状态与当前用户的专长领域权限矩阵；
  *    - `POST /api/runs/select`：在多个项目/工作流运行实例间切换；
@@ -22,12 +22,16 @@ import * as path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { ProjectProposalContract } from '../domain/contracts.ts';
+import type { AgentProfile } from '../domain/agentProfile.ts';
+import type { AgentTeamSlot, ProjectAgent } from '../domain/project.ts';
 import { DecisionVerdict, WorkflowStageId } from '../domain/enums.ts';
-import { SystemPermissionCode } from '../domain/rbac.ts';
+import { resolveTeamMeta, SystemPermissionCode } from '../domain/rbac.ts';
 import type { ScenarioHints } from '../domain/scenario.ts';
 import { type AuthUserView, SessionService } from './auth/SessionService.ts';
 import { selectUserStore } from './auth/UserStore.ts';
 import { SseBridge } from './SseBridge.ts';
+import { buildDesignArtifactPreviewHtml } from './ShowcaseDesignPreview.ts';
+import { projectPublicShowcaseDashboard } from './PublicShowcaseProjection.ts';
 import { tryHandleFrameworkAssetRoute } from './FrameworkAssetRoutes.ts';
 import { WorkflowDslLoader } from '../engine/WorkflowDslLoader.ts';
 import { WorkflowOrchestratorFacade } from '../engine/WorkflowOrchestratorFacade.ts';
@@ -251,6 +255,15 @@ data: ${frame}
     if (process.env.DEV_LIVE_RELOAD === 'true') {
       this.startDevReloadWatcher();
     }
+    if (process.env.AUTH_DISABLED === 'true') {
+      console.warn(
+        '[auth] ⚠️ AUTH_DISABLED=true：所有权限码校验被跳过，仅限本地一次性演示；请勿用于任何可被他人访问的部署。',
+      );
+    } else if (process.env.AUTH_REQUIRED !== 'true') {
+      console.warn(
+        '[auth] ⚠️ 当前为默认演示模式：X-Actor-Id / ?actorId 会被当作已认证身份。生产部署请设置 AUTH_REQUIRED=true。',
+      );
+    }
 
     server.listen(this.port, () => {
       console.log(`========================================================================`);
@@ -266,7 +279,7 @@ data: ${frame}
   /** 仅 DEV_LIVE_RELOAD=true：前端包或样式一变，通知已打开的页面刷新。 */
   private startDevReloadWatcher(): void {
     const uiRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../ui');
-    const notify = () => {
+    const notify = (): void => {
       if (this.devReloadTimer) {
         clearTimeout(this.devReloadTimer);
       }
@@ -410,6 +423,190 @@ data: ${frame}
     return runs[runs.length - 1]?.runId ?? this.activeRunId;
   }
 
+  /**
+   * 公开演示只允许展示「显式指定的演示运行」：
+   * - 优先使用 `PUBLIC_DEMO_RUN_IDS` 环境变量（逗号分隔）；
+   * - 未配置时，只接受内置播种场景的 proposalId，绝不把真实用户项目暴露给匿名访客。
+   */
+  private resolveShowcaseRunId(): string {
+    const configuredRunIds = (process.env.PUBLIC_DEMO_RUN_IDS ?? '')
+      .split(',')
+      .map((id) => id.trim())
+      .filter(Boolean);
+    const runs = this.orchestrator.stateEngine.getAllRuns();
+    const demoRuns =
+      configuredRunIds.length > 0
+        ? runs.filter((run) => configuredRunIds.includes(run.runId))
+        : runs.filter((run) => this.isSeededDemoRun(run));
+    if (demoRuns.length === 0) {
+      return '';
+    }
+    let bestRunId = demoRuns[0].runId;
+    let bestScore = -1;
+    for (const run of demoRuns) {
+      const snapshots = run.getActiveBranchSnapshots();
+      const delivered = snapshots.filter(
+        (snap) => snap.getState() === 'APPROVED' || snap.getState() === 'AUTO_APPROVED_LOW_RISK',
+      ).length;
+      const status = run.getStatus();
+      const statusBonus = status === 'COMPLETED' ? 4 : status === 'PAUSED_AT_HUMAN_GATE' ? 2 : 0;
+      const score = snapshots.length * 10 + delivered * 3 + statusBonus;
+      if (score > bestScore) {
+        bestScore = score;
+        bestRunId = run.runId;
+      }
+    }
+    return bestRunId;
+  }
+
+  private isSeededDemoRun(run: { proposal: { readonly proposalId: string } }): boolean {
+    return (
+      run.proposal.proposalId.startsWith('PROP-ENT-2026-00') ||
+      run.proposal.proposalId.startsWith('PROP-ENT-2026-01')
+    );
+  }
+
+  /**
+   * 项目内阶段留言只允许管理员或该阶段 Agent 的认领人参与；
+   * 旧演示/未归属项目的 run 保持原有团队评论行为，避免破坏历史数据。
+   */
+  private recordProjectUserAction(
+    projectId: string,
+    stageId: string,
+    actorUserId: string,
+    actionType: string,
+    summary: string,
+  ): void {
+    const project = this.orchestrator.projectStore.getProject(projectId);
+    const runId = project?.runIds[project.runIds.length - 1];
+    if (!runId) {
+      return;
+    }
+    try {
+      this.orchestrator.recordProjectUserOperation({
+        runId,
+        stageId,
+        actorUserId,
+        actionType,
+        summary,
+        metadata: { projectId },
+      });
+    } catch {
+      // 审计记录失败不阻塞主操作
+    }
+  }
+
+  private canCommentOnStage(actorUserId: string, runId: string, stageId: string): boolean {
+    const user = this.sessionService.getUserById(actorUserId);
+    if (!user || user.status !== 'ACTIVE') {
+      return false;
+    }
+    if (user.tier === 'ADMIN') {
+      return true;
+    }
+    const project = this.orchestrator.projectStore.findProjectByRunId(runId);
+    if (!project) {
+      return true;
+    }
+    const agent = project.agents.find((item) => item.slotId === stageId);
+    return agent?.claimedByUserId === user.userId;
+  }
+
+  private requireAdmin(actorUserId: string): AuthUserView {
+    const user = this.sessionService.getUserById(actorUserId);
+    if (!user || user.tier !== 'ADMIN' || user.status !== 'ACTIVE') {
+      throw new HttpRequestError(403, '仅管理员可执行该操作');
+    }
+    return user;
+  }
+
+  /**
+   * 把管理员选定的 AgentTeam 模板展开为项目内 Agent 实例。
+   * 每个实例使用独立的 AgentProfileId，并克隆知识库/插件/技能绑定；
+   * 项目内修改不会回写模板，也不会影响其他项目。
+   */
+  private buildProjectAgentInstances(
+    projectId: string,
+    team: {
+      readonly slots: ReadonlyArray<AgentTeamSlot>;
+    },
+  ): ProjectAgent[] {
+    const now = new Date().toISOString();
+    const instances: ProjectAgent[] = [];
+    const prepared: Array<{
+      slot: AgentTeamSlot;
+      sourceId: string;
+      profile: AgentProfile;
+    }> = [];
+    for (const slot of team.slots) {
+      const source = this.orchestrator.agentConfigStore.getProfile(slot.agentId);
+      if (!source) {
+        throw new HttpRequestError(
+          400,
+          `Agent 团队中的岗位 [${slot.slotName}] 引用了不存在的 Agent: ${slot.agentId}`,
+        );
+      }
+      prepared.push({ slot, sourceId: slot.agentId, profile: source });
+    }
+    for (const item of prepared) {
+      const source = item.profile;
+      if (!source) {
+        continue;
+      }
+      const safeProjectId = projectId.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const safeSlotId = item.slot.slotId.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const projectAgentId = `proj_${safeProjectId}_${safeSlotId}`.slice(0, 64);
+      this.orchestrator.agentConfigStore.upsertProfile({
+        ...source,
+        agentId: projectAgentId,
+        name: source.name,
+        knowledgeBaseIds: [...source.knowledgeBaseIds],
+        pluginIds: source.pluginIds ? [...source.pluginIds] : undefined,
+        skillIds: [...source.skillIds],
+        mcpServers: source.mcpServers.map((server) => ({ ...server })),
+        updatedAtIso: now,
+      });
+      instances.push({
+        projectAgentId,
+        slotId: item.slot.slotId,
+        slotName: item.slot.slotName,
+        sourceAgentId: item.sourceId,
+        name: source.name,
+        avatarEmoji: source.avatar.emoji,
+        accentColor: source.avatar.accentColor,
+        roleTitle: source.avatar.roleTitle,
+        knowledgeBaseIds: [...source.knowledgeBaseIds],
+        pluginIds: source.pluginIds ? [...source.pluginIds] : [],
+        skillIds: [...source.skillIds],
+        configVersion: 1,
+        claimedByUserId: null,
+        claimedAtIso: null,
+        updatedAtIso: now,
+      });
+    }
+    this.orchestrator.persistFrameworkAssets();
+    return instances;
+  }
+
+  private parseAgentTeamSlots(raw: unknown): AgentTeamSlot[] {
+    if (!Array.isArray(raw)) {
+      throw new HttpRequestError(400, 'Agent 团队 slots 必须是数组');
+    }
+    return raw.map((item) => {
+      const row = item as Record<string, unknown>;
+      const slotId = String(row.slotId ?? '').trim();
+      const slotName = String(row.slotName ?? '').trim();
+      const agentId = String(row.agentId ?? '').trim();
+      if (!slotId || !slotName || !agentId) {
+        throw new HttpRequestError(400, 'Agent 团队岗位必须包含 slotId / slotName / agentId');
+      }
+      if (!this.orchestrator.agentConfigStore.getProfile(agentId)) {
+        throw new HttpRequestError(400, `引用了不存在的 Agent: ${agentId}`);
+      }
+      return { slotId, slotName, agentId };
+    });
+  }
+
   private resolveRequestRunId(params: { explicitRunId?: unknown; snapshotId?: string }): string {
     if (typeof params.explicitRunId === 'string' && params.explicitRunId.trim().length > 0) {
       return params.explicitRunId.trim();
@@ -476,7 +673,11 @@ data: ${frame}
       return;
     }
 
-    if (process.env.DEV_LIVE_RELOAD === 'true' && method === 'GET' && pathname === '/dist/dev-reload.js') {
+    if (
+      process.env.DEV_LIVE_RELOAD === 'true' &&
+      method === 'GET' &&
+      pathname === '/dist/dev-reload.js'
+    ) {
       const source = [
         'let opened = false;',
         "const source = new EventSource('/api/dev/reload');",
@@ -498,7 +699,11 @@ data: ${frame}
       return;
     }
 
-    if (process.env.DEV_LIVE_RELOAD === 'true' && method === 'GET' && pathname === '/api/dev/reload') {
+    if (
+      process.env.DEV_LIVE_RELOAD === 'true' &&
+      method === 'GET' &&
+      pathname === '/api/dev/reload'
+    ) {
       res.writeHead(
         200,
         this.buildSecurityHeaders({
@@ -525,9 +730,10 @@ data: ${frame}
         const cssContent = fs.readFileSync(cssPath, 'utf-8');
         res.writeHead(
           200,
-          this.buildSecurityHeaders(
-            { 'Content-Type': 'text/css; charset=utf-8', 'Cache-Control': 'no-cache' },
-          ),
+          this.buildSecurityHeaders({
+            'Content-Type': 'text/css; charset=utf-8',
+            'Cache-Control': 'no-cache',
+          }),
         );
         res.end(cssContent);
         return;
@@ -612,10 +818,11 @@ data: ${frame}
     }
 
     if (method === 'GET' && pathname === '/api/public/showcase') {
-      const runId = this.resolveDefaultRunId();
+      const runId = this.resolveShowcaseRunId();
       let title = '暖光工作室演示项目';
       let summary = '产品、设计、工程和测试按顺序交出一份能看的结果。';
       let designHtml: string | null = null;
+      let designSource: 'file' | 'artifact' | null = null;
       let codePath: string | null = null;
       let codeText: string | null = null;
       let dashboard: unknown = null;
@@ -626,18 +833,19 @@ data: ${frame}
               title?: string;
               summary?: string;
               activeBranchId?: string;
+              requirementDescriptions?: Record<string, string>;
               snapshots?: Array<{
                 stageId: string;
                 state: string;
                 artifactSummary?: string;
                 structuredSummary?: { headline?: string };
+                artifactDetails?: Record<string, unknown>;
               }>;
             };
             sandboxWorkspaceSummary?: {
               generatedFiles?: Array<{ relativePath: string }>;
             };
           };
-          dashboard = state;
           title = state.run?.title || title;
           summary = state.run?.summary || summary;
           const branchId = state.run?.activeBranchId;
@@ -647,6 +855,48 @@ data: ${frame}
             const htmlFile = path.join(root, 'prototype', 'index.html');
             if (fs.existsSync(htmlFile)) {
               designHtml = fs.readFileSync(htmlFile, 'utf8').slice(0, 80000);
+              designSource = 'file';
+            } else {
+              // 演示运行可能尚未把 PD 交付物落盘成 HTML；用结构化设计交付物渲染一个可预览页，
+              // 并在页面内与前端标注来源，避免把「渲染投影」说成设计师的原始文件。
+              const pdSnap = (state.run?.snapshots ?? []).find(
+                (snap) => snap.stageId === 'STAGE_2_PD' && snap.state !== 'SUPERSEDED',
+              );
+              if (pdSnap?.artifactDetails) {
+                const details = pdSnap.artifactDetails;
+                const rawMappings = details.componentMappings;
+                const componentMappings = Array.isArray(rawMappings)
+                  ? rawMappings.map((raw) => {
+                      const row = raw as Record<string, unknown>;
+                      return {
+                        reqId: typeof row.reqId === 'string' ? row.reqId : undefined,
+                        designSystemComponent:
+                          typeof row.designSystemComponent === 'string'
+                            ? row.designSystemComponent
+                            : undefined,
+                        interactionStates: Array.isArray(row.interactionStates)
+                          ? row.interactionStates.map(String)
+                          : [],
+                      };
+                    })
+                  : [];
+                const rawChecklist = details.accessibilityChecklist;
+                const accessibilityChecklist = Array.isArray(rawChecklist)
+                  ? rawChecklist.map(String)
+                  : [];
+                designHtml = buildDesignArtifactPreviewHtml({
+                  title,
+                  summary,
+                  requirements: state.run?.requirementDescriptions ?? {},
+                  componentMappings,
+                  accessibilityChecklist,
+                  challengeNote:
+                    typeof details.designChallengeNote === 'string'
+                      ? details.designChallengeNote
+                      : undefined,
+                });
+                designSource = 'artifact';
+              }
             }
             const codeFile = (state.sandboxWorkspaceSummary?.generatedFiles ?? []).find(
               (file) =>
@@ -666,13 +916,14 @@ data: ${frame}
               }
             }
           }
+          dashboard = projectPublicShowcaseDashboard(state);
         } catch {
           dashboard = null;
         }
       }
       this.sendJson(res, 200, {
         ok: true,
-        data: { title, summary, designHtml, codePath, codeText, dashboard },
+        data: { title, summary, designHtml, designSource, codePath, codeText, dashboard },
       });
       return;
     }
@@ -969,7 +1220,7 @@ data: ${frame}
       this.enforceRateLimit('expensive', req, this.expensiveRateLimitMax);
       if (process.env.AUTH_DISABLED !== 'true') {
         const user = this.sessionService.getUserById(actorUserId);
-        if (!user || user.tier !== 'PROJECT_ADMIN' || user.status !== 'ACTIVE') {
+        if (!user || user.tier !== 'ADMIN' || user.status !== 'ACTIVE') {
           this.sendJson(res, 403, { ok: false, error: '仅项目管理员可执行模型体检' });
           return;
         }
@@ -1015,7 +1266,7 @@ data: ${frame}
         authCtx.authSource === 'session' &&
         authCtx.rawToken !== null &&
         authCtx.user !== null &&
-        (authCtx.user.tier === 'PROJECT_ADMIN' || authCtx.impersonatedBy?.tier === 'PROJECT_ADMIN');
+        (authCtx.user.tier === 'ADMIN' || authCtx.impersonatedBy?.tier === 'ADMIN');
       if (!canActAs || !authCtx.rawToken) {
         this.sendJson(res, 403, { ok: false, error: '仅项目管理员可切换视角' });
         return;
@@ -1059,7 +1310,7 @@ data: ${frame}
 
     if (method === 'GET' && pathname === '/api/admin/users') {
       const user = this.sessionService.getUserById(actorUserId);
-      if (!user || user.tier !== 'PROJECT_ADMIN' || user.status !== 'ACTIVE') {
+      if (!user || user.tier !== 'ADMIN' || user.status !== 'ACTIVE') {
         this.sendJson(res, 403, { ok: false, error: '仅项目管理员可查看成员列表' });
         return;
       }
@@ -1069,7 +1320,7 @@ data: ${frame}
 
     if (method === 'GET' && pathname === '/api/admin/login-audit') {
       const user = this.sessionService.getUserById(actorUserId);
-      if (!user || user.tier !== 'PROJECT_ADMIN' || user.status !== 'ACTIVE') {
+      if (!user || user.tier !== 'ADMIN' || user.status !== 'ACTIVE') {
         this.sendJson(res, 403, { ok: false, error: '仅项目管理员可查看登录审计' });
         return;
       }
@@ -1092,10 +1343,7 @@ data: ${frame}
         department: body?.department ? String(body.department) : undefined,
         teamId: body?.teamId ? String(body.teamId) : undefined,
         teamName: body?.teamName ? String(body.teamName) : undefined,
-        tier: String(body?.tier ?? 'STAGE_SPECIALIST'),
-        specialistDomain: String(body?.specialistDomain ?? 'SOFTWARE_ENGINEERING'),
-        counterpartAgentRole: String(body?.counterpartAgentRole ?? 'ENGINEER_AGENT'),
-        ownedStageIds: ((body?.ownedStageIds as string[] | undefined) ?? []).map(String),
+        tier: String(body?.tier ?? 'MEMBER'),
         avatarBadge: body?.avatarBadge ? String(body.avatarBadge) : undefined,
         tempPassword: body?.tempPassword ? String(body.tempPassword) : undefined,
       });
@@ -1121,13 +1369,7 @@ data: ${frame}
         department: body?.department !== undefined ? String(body.department) : undefined,
         teamId: body?.teamId !== undefined ? String(body.teamId) : undefined,
         teamName: body?.teamName !== undefined ? String(body.teamName) : undefined,
-        tier:
-          body?.tier === 'PROJECT_ADMIN' || body?.tier === 'STAGE_SPECIALIST'
-            ? body.tier
-            : undefined,
-        ownedStageIds: body?.ownedStageIds
-          ? ((body.ownedStageIds as string[] | undefined) ?? []).map(String)
-          : undefined,
+        tier: body?.tier === 'ADMIN' || body?.tier === 'MEMBER' ? body.tier : undefined,
         status: body?.status ? (String(body.status) as 'ACTIVE' | 'DISABLED') : undefined,
       });
       if (!result.ok) {
@@ -1160,6 +1402,282 @@ data: ${frame}
         return;
       }
       this.sendJson(res, 200, { ok: true, data: { tempPassword: result.tempPassword } });
+      return;
+    }
+
+    // ---- 项目级 Agent 团队、项目与项目内 Agent 配置 ----
+    if (method === 'GET' && pathname === '/api/agent-teams') {
+      const user = this.sessionService.getUserById(actorUserId);
+      if (!user || user.status !== 'ACTIVE') {
+        this.sendJson(res, 401, { ok: false, error: '未登录或会话已过期' });
+        return;
+      }
+      const teams = this.orchestrator.projectStore
+        .listAgentTeams()
+        .filter((team) => user.tier === 'ADMIN' || team.teamId === user.teamId);
+      this.sendJson(res, 200, { ok: true, data: { teams } });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/agent-teams') {
+      const admin = this.requireAdmin(actorUserId);
+      const team = resolveTeamMeta(
+        body?.teamId ? String(body.teamId) : admin.teamId,
+        body?.teamName ? String(body.teamName) : admin.teamName,
+      );
+      const slots = this.parseAgentTeamSlots(body?.slots);
+      const created = this.orchestrator.projectStore.createAgentTeam({
+        name: String(body?.name ?? ''),
+        description: body?.description ? String(body.description) : undefined,
+        teamId: team.teamId,
+        teamName: team.teamName,
+        slots,
+        createdByUserId: admin.userId,
+      });
+      this.sendJson(res, 201, { ok: true, data: { agentTeam: created } });
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/projects') {
+      const user = this.sessionService.getUserById(actorUserId);
+      if (!user || user.status !== 'ACTIVE') {
+        this.sendJson(res, 401, { ok: false, error: '未登录或会话已过期' });
+        return;
+      }
+      const projects = this.orchestrator.projectStore
+        .listProjects()
+        .filter((project) => user.tier === 'ADMIN' || project.teamId === user.teamId);
+      const teams = this.orchestrator.projectStore
+        .listAgentTeams()
+        .filter((team) => user.tier === 'ADMIN' || team.teamId === user.teamId);
+      this.sendJson(res, 200, { ok: true, data: { projects, agentTeams: teams } });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/projects') {
+      const admin = this.requireAdmin(actorUserId);
+      const team = resolveTeamMeta(
+        body?.teamId ? String(body.teamId) : admin.teamId,
+        body?.teamName ? String(body.teamName) : admin.teamName,
+      );
+      const agentTeamId = String(body?.agentTeamId ?? '').trim();
+      const agentTeam = this.orchestrator.projectStore.getAgentTeam(agentTeamId);
+      if (!agentTeam) {
+        this.sendJson(res, 404, { ok: false, error: '未找到指定的 Agent 团队' });
+        return;
+      }
+      if (agentTeam.teamId !== team.teamId) {
+        this.sendJson(res, 400, { ok: false, error: 'Agent 团队不属于所选 Team' });
+        return;
+      }
+      const projectId = `PRJ-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      const agents = this.buildProjectAgentInstances(projectId, agentTeam);
+      const project = this.orchestrator.projectStore.createProject({
+        projectId,
+        name: String(body?.name ?? ''),
+        description: String(body?.description ?? ''),
+        teamId: team.teamId,
+        teamName: team.teamName,
+        agentTeamId,
+        createdByUserId: admin.userId,
+        agents,
+      });
+      this.sendJson(res, 201, { ok: true, data: { project } });
+      return;
+    }
+
+    if (method === 'GET' && pathname.startsWith('/api/projects/')) {
+      const parts = pathname.split('/').filter(Boolean);
+      const projectId = parts[2] ?? '';
+      const user = this.sessionService.getUserById(actorUserId);
+      const project = this.orchestrator.projectStore.getProject(projectId);
+      if (!user || user.status !== 'ACTIVE') {
+        this.sendJson(res, 401, { ok: false, error: '未登录或会话已过期' });
+        return;
+      }
+      if (!project) {
+        this.sendJson(res, 404, { ok: false, error: '项目不存在' });
+        return;
+      }
+      if (user.tier !== 'ADMIN' && project.teamId !== user.teamId) {
+        this.sendJson(res, 403, { ok: false, error: '只能访问自己 Team 的项目' });
+        return;
+      }
+      this.sendJson(res, 200, { ok: true, data: { project } });
+      return;
+    }
+
+    if (method === 'POST' && pathname.startsWith('/api/projects/') && pathname.endsWith('/start')) {
+      const admin = this.requireAdmin(actorUserId);
+      const projectId = pathname.split('/')[3] ?? '';
+      const project = this.orchestrator.projectStore.getProject(projectId);
+      if (!project) {
+        this.sendJson(res, 404, { ok: false, error: '项目不存在' });
+        return;
+      }
+      const proposal = new ProjectProposalContract({
+        proposalId: `PROP-${project.projectId}`,
+        title: project.name,
+        summary: project.description,
+        requirements: {
+          REQ_PROJECT_TASK: project.description,
+        },
+        involvesDatabaseMigration: false,
+        involvesPermissionOrPayment: false,
+      });
+      const runState = await this.orchestrator.startProjectWorkflow({
+        project,
+        proposal,
+        initiatorActor: `${admin.displayName} (${admin.jobTitle})`,
+        initiatorUserId: admin.userId,
+      });
+      const updatedProject = this.orchestrator.projectStore.attachRun(
+        project.projectId,
+        runState.runId,
+      );
+      this.activeRunId = runState.runId;
+      const state = this.orchestrator.buildWorkbenchDashboardState(runState.runId, admin.userId);
+      this.broadcastSseStateUpdate(runState.runId);
+      this.sendJson(res, 200, { ok: true, data: { project: updatedProject, state } });
+      return;
+    }
+
+    if (method === 'POST' && pathname.startsWith('/api/projects/') && pathname.endsWith('/claim')) {
+      const parts = pathname.split('/').filter(Boolean);
+      const projectId = parts[2] ?? '';
+      const slotId = parts[4] ?? '';
+      const user = this.sessionService.getUserById(actorUserId);
+      const project = this.orchestrator.projectStore.getProject(projectId);
+      if (!user || user.status !== 'ACTIVE') {
+        this.sendJson(res, 401, { ok: false, error: '未登录或会话已过期' });
+        return;
+      }
+      if (!project) {
+        this.sendJson(res, 404, { ok: false, error: '项目不存在' });
+        return;
+      }
+      if (user.tier !== 'ADMIN' && project.teamId !== user.teamId) {
+        this.sendJson(res, 403, { ok: false, error: '只能认领自己 Team 项目里的 Agent' });
+        return;
+      }
+      try {
+        const updated = this.orchestrator.projectStore.claimAgent(projectId, slotId, user.userId);
+        const claimedSlot = updated.agents.find((agent) => agent.slotId === slotId);
+        this.recordProjectUserAction(
+          projectId,
+          slotId,
+          user.userId,
+          'USER_CLAIM_AGENT',
+          `${user.displayName} 认领了项目内 Agent「${claimedSlot?.slotName ?? slotId}」`,
+        );
+        this.sendJson(res, 200, { ok: true, data: { project: updated } });
+      } catch (err) {
+        this.sendJson(res, 409, {
+          ok: false,
+          error: err instanceof Error ? err.message : '认领失败',
+        });
+      }
+      return;
+    }
+
+    if (
+      method === 'POST' &&
+      pathname.startsWith('/api/projects/') &&
+      pathname.endsWith('/release')
+    ) {
+      const parts = pathname.split('/').filter(Boolean);
+      const projectId = parts[2] ?? '';
+      const slotId = parts[4] ?? '';
+      const user = this.sessionService.getUserById(actorUserId);
+      if (!user || user.status !== 'ACTIVE') {
+        this.sendJson(res, 401, { ok: false, error: '未登录或会话已过期' });
+        return;
+      }
+      try {
+        const updated = this.orchestrator.projectStore.releaseAgent(
+          projectId,
+          slotId,
+          user.userId,
+          user.tier === 'ADMIN',
+        );
+        this.recordProjectUserAction(
+          projectId,
+          slotId,
+          user.userId,
+          'USER_RELEASE_AGENT',
+          `${user.displayName} 释放了项目内 Agent「${slotId}」`,
+        );
+        this.sendJson(res, 200, { ok: true, data: { project: updated } });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : '释放认领失败';
+        const status = message.includes('尚未被认领')
+          ? 409
+          : message.includes('未找到')
+            ? 404
+            : 403;
+        this.sendJson(res, status, { ok: false, error: message });
+      }
+      return;
+    }
+
+    if (
+      method === 'PATCH' &&
+      pathname.startsWith('/api/projects/') &&
+      pathname.includes('/agents/')
+    ) {
+      const parts = pathname.split('/').filter(Boolean);
+      const projectId = parts[2] ?? '';
+      const slotId = parts[4] ?? '';
+      const user = this.sessionService.getUserById(actorUserId);
+      const projectBefore = this.orchestrator.projectStore.getProject(projectId);
+      if (!user || user.status !== 'ACTIVE' || !projectBefore) {
+        this.sendJson(res, 403, { ok: false, error: '无权修改该项目 Agent 配置' });
+        return;
+      }
+      if (user.tier !== 'ADMIN') {
+        const claimed = projectBefore.agents.find(
+          (agent) => agent.slotId === slotId && agent.claimedByUserId === user.userId,
+        );
+        if (!claimed) {
+          this.sendJson(res, 403, {
+            ok: false,
+            error: '只有管理员或该 Agent 的认领人可以修改其项目级配置',
+          });
+          return;
+        }
+      }
+      const project = this.orchestrator.projectStore.updateProjectAgent(projectId, slotId, {
+        ...(Array.isArray(body?.knowledgeBaseIds)
+          ? { knowledgeBaseIds: (body.knowledgeBaseIds as unknown[]).map(String) }
+          : {}),
+        ...(Array.isArray(body?.pluginIds)
+          ? { pluginIds: (body.pluginIds as unknown[]).map(String) }
+          : {}),
+        ...(Array.isArray(body?.skillIds)
+          ? { skillIds: (body.skillIds as unknown[]).map(String) }
+          : {}),
+      });
+      const projectAgent = project.agents.find((agent) => agent.slotId === slotId);
+      if (projectAgent) {
+        this.recordProjectUserAction(
+          projectId,
+          slotId,
+          actorUserId,
+          'USER_EDIT_AGENT_CONFIG',
+          `修改了项目内 Agent「${projectAgent.slotName}」的知识库/插件/技能配置`,
+        );
+        const profile = this.orchestrator.agentConfigStore.getProfile(projectAgent.projectAgentId);
+        if (profile) {
+          this.orchestrator.agentConfigStore.upsertProfile({
+            ...profile,
+            knowledgeBaseIds: [...projectAgent.knowledgeBaseIds],
+            pluginIds: [...projectAgent.pluginIds],
+            skillIds: [...projectAgent.skillIds],
+          });
+          this.orchestrator.persistFrameworkAssets();
+        }
+      }
+      this.sendJson(res, 200, { ok: true, data: { project } });
       return;
     }
 
@@ -1288,11 +1806,12 @@ data: ${frame}
     }
 
     if (method === 'POST' && pathname === '/api/decisions') {
-      if (process.env.AUTH_DISABLED !== 'true') {
-        this.orchestrator.rbacService.assertHasPermission(
-          actorUserId,
-          SystemPermissionCode.APPROVE_ASSIGNED_STAGE_GATE,
-        );
+      // 具体是否可审批由 orchestrator 按“管理员或该项目 Agent 认领人”统一校验；
+      // 但先要求是一个有效登录账号，避免未认证请求进入业务解析。
+      const decisionActor = this.sessionService.getUserById(actorUserId);
+      if (!decisionActor || decisionActor.status !== 'ACTIVE') {
+        this.sendJson(res, 403, { ok: false, error: '当前账号无权限进行门禁签核' });
+        return;
       }
       const snapshotId = String(body?.snapshotId ?? '');
       const targetRunId = this.resolveRequestRunId({
@@ -1535,6 +2054,13 @@ data: ${frame}
       if (!content) {
         throw new Error('评论内容不能为空');
       }
+      if (!this.canCommentOnStage(actorUserId, targetRunId, stageId)) {
+        this.sendJson(res, 403, {
+          ok: false,
+          error: '只有管理员或该项目对应 Agent 的认领人可以发表门禁留言',
+        });
+        return;
+      }
       this.orchestrator.addTeamComment({
         runId: targetRunId,
         stageId,
@@ -1542,6 +2068,16 @@ data: ${frame}
         content,
         impersonatedByLabel: authCtx.impersonatedBy?.displayName,
       });
+      const commentProject = this.orchestrator.projectStore.findProjectByRunId(targetRunId);
+      if (commentProject) {
+        this.recordProjectUserAction(
+          commentProject.projectId,
+          stageId,
+          actorUserId,
+          'USER_GATE_COMMENT',
+          `在阶段 ${stageId} 留下门禁留言`,
+        );
+      }
       const state = this.orchestrator.buildWorkbenchDashboardState(targetRunId, actorUserId);
       this.broadcastSseStateUpdate(targetRunId);
       this.sendJson(res, 200, { ok: true, data: state });

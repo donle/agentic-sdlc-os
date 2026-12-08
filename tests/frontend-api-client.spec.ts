@@ -118,20 +118,15 @@ describe('P0-2 — WorkbenchApiClient F1/F2 鉴权与用户管理真实 HTTP 联
         displayName: '前端测试成员',
         jobTitle: '高级测试工程师',
         department: '质量工程部',
-        tier: 'STAGE_SPECIALIST',
-        specialistDomain: 'QUALITY_ASSURANCE',
-        counterpartAgentRole: 'QA_AGENT',
-        ownedStageIds: ['STAGE_4_QA'],
+        tier: 'MEMBER',
       });
       assert.equal(created.user.username, 'ui_tester');
       assert.ok(created.tempPassword && created.tempPassword.length >= 6);
 
       const updated = await client.updateAdminUser(created.user.userId, {
-        ownedStageIds: ['STAGE_4_QA', 'STAGE_5_DA'],
         status: 'DISABLED',
       });
       assert.equal(updated.status, 'DISABLED');
-      assert.deepEqual(updated.ownedStageIds, ['STAGE_4_QA', 'STAGE_5_DA']);
 
       const resetRes = await client.resetAdminUserPassword(created.user.userId);
       assert.ok(resetRes.tempPassword && resetRes.tempPassword.length >= 6);

@@ -22,7 +22,7 @@ export interface CustomStageDescriptor {
 }
 
 const CUSTOM_STAGE_KEY_PATTERN = /^[A-Z][A-Z0-9_]{2,63}$/;
-const DEFAULT_CUSTOM_STAGE_HUMAN_ROLES: ReadonlyArray<string> = ['最高管理员 (PROJECT_ADMIN)'];
+const DEFAULT_CUSTOM_STAGE_HUMAN_ROLES: ReadonlyArray<string> = ['项目管理员 (ADMIN)'];
 
 export class AgentRegistry {
   private readonly enumStageIds: ReadonlySet<string>;

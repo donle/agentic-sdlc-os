@@ -18,10 +18,9 @@ import { ChangePasswordModal } from './components/ChangePasswordModal.tsx';
 import { DecisionTimeline } from './components/DecisionTimeline.tsx';
 import { DetailDrawer, type DrawerContent } from './components/DetailDrawer.tsx';
 import { LoginView } from './components/LoginView.tsx';
-import { NewProposalModal } from './components/NewProposalModal.tsx';
+import { NewProjectModal, type NewProjectInput } from './components/NewProjectModal.tsx';
 import { Toast, type ToastMessage } from './components/Toast.tsx';
 import { syncDynamicPersonas } from './lib/agentPersona.ts';
-import { stageMeta } from './lib/display.ts';
 import { normalizeLocation, parseHash, toHash, type NavLocation } from './lib/navigation.ts';
 import { derivePerspective } from './lib/perspective.ts';
 import { AdminGovernanceView } from './views/AdminGovernanceView.tsx';
@@ -54,7 +53,7 @@ export function App() {
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const toastSeqRef = useRef(0);
   const [drawer, setDrawer] = useState<DrawerContent | null>(null);
-  const [modalOpen, setModalOpen] = useState(false);
+  const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [auditExpanded, setAuditExpanded] = useState(false);
   const [dialogueStageFocus, setDialogueStageFocus] = useState<string | null>(null);
 
@@ -73,7 +72,10 @@ export function App() {
   }, []);
 
   const applyState = useCallback((next: DashboardStateDto) => {
-    syncDynamicPersonas(next.agentProfiles, next.run?.blueprintSnapshot);
+    syncDynamicPersonas(
+      [...(next.agentProfiles ?? []), ...(next.boundAgentProfiles ?? [])],
+      next.run?.blueprintSnapshot,
+    );
     setState(next);
   }, []);
 
@@ -103,10 +105,15 @@ export function App() {
   useEffect(() => {
     apiClient.setAuthCallbacks({
       onUnauthorized: () => {
+        apiClient.setActiveRunId(null);
         setAuthUser(null);
         setImpersonatingAdmin(null);
         setMustChangePassword(false);
         setSseConnected(false);
+        setState(null);
+        setTemplates([]);
+        setDrawer(null);
+        setNewProjectOpen(false);
         setAuthMode('unauthenticated');
       },
       onMustChangePassword: () => {
@@ -268,6 +275,7 @@ export function App() {
         return;
       }
       setMustChangePassword(false);
+      apiClient.setActiveRunId(null);
       try {
         await refreshState();
         showBanner(`欢迎回来，${user.displayName}`, 'success');
@@ -283,20 +291,30 @@ export function App() {
   );
 
   const handleLogout = useCallback(async () => {
-    await apiClient.logout();
-    apiClient.closeRealtimeEventStream();
-    setAuthUser(null);
-    setImpersonatingAdmin(null);
-    setMustChangePassword(false);
-    setPasswordModalOpen(false);
-    setSseConnected(false);
-    setState(null);
-    setAuthMode('unauthenticated');
+    try {
+      await apiClient.logout();
+    } catch {
+      // 会话可能已经在服务端失效；本地状态仍然必须清干净。
+    } finally {
+      apiClient.setActiveRunId(null);
+      apiClient.closeRealtimeEventStream();
+      setAuthUser(null);
+      setImpersonatingAdmin(null);
+      setMustChangePassword(false);
+      setPasswordModalOpen(false);
+      setSseConnected(false);
+      setState(null);
+      setTemplates([]);
+      setDrawer(null);
+      setNewProjectOpen(false);
+      setAuthMode('unauthenticated');
+    }
   }, []);
 
   const handlePasswordChanged = useCallback(async () => {
     setMustChangePassword(false);
     setPasswordModalOpen(false);
+    apiClient.setActiveRunId(null);
     try {
       const me = await apiClient.fetchAuthMe();
       setAuthUser(me.user);
@@ -313,6 +331,7 @@ export function App() {
       const me = await apiClient.exitActAs();
       setAuthUser(me.user);
       setImpersonatingAdmin(me.impersonating);
+      apiClient.setActiveRunId(null);
       await refreshState();
       showBanner(`已经回到你自己的身份（${me.user.displayName}）`, 'success');
     } catch (err) {
@@ -327,6 +346,7 @@ export function App() {
           const me = await apiClient.actAs(userId);
           setAuthUser(me.user);
           setImpersonatingAdmin(me.impersonating);
+          apiClient.setActiveRunId(null);
           await refreshState();
           showBanner(
             me.impersonating
@@ -351,6 +371,82 @@ export function App() {
       }
     },
     [authMode, applyState, refreshState, showBanner],
+  );
+
+  const handleUpdateProjectAgentConfig = useCallback(
+    async (
+      projectId: string,
+      slotId: string,
+      patch: {
+        knowledgeBaseIds: ReadonlyArray<string>;
+        pluginIds: ReadonlyArray<string>;
+        skillIds: ReadonlyArray<string>;
+      },
+    ) => {
+      try {
+        await apiClient.updateProjectAgent(projectId, slotId, patch);
+        await refreshState();
+        showBanner('项目内 Agent 配置已保存（只影响当前项目）。', 'success');
+      } catch (err) {
+        showBanner(err instanceof Error ? err.message : '保存 Agent 配置失败', 'error');
+      }
+    },
+    [apiClient, refreshState, showBanner],
+  );
+
+  const handleClaimProjectAgent = useCallback(
+    async (projectId: string, slotId: string) => {
+      try {
+        await apiClient.claimProjectAgent(projectId, slotId);
+        await refreshState();
+        showBanner('已认领该 Agent；现在可以管理它的项目级配置并参与门禁。', 'success');
+      } catch (err) {
+        showBanner(err instanceof Error ? err.message : '认领失败', 'error');
+      }
+    },
+    [apiClient, refreshState, showBanner],
+  );
+
+  const handleReleaseProjectAgent = useCallback(
+    async (projectId: string, slotId: string) => {
+      try {
+        await apiClient.releaseProjectAgent(projectId, slotId);
+        await refreshState();
+        showBanner('已释放该 Agent。', 'success');
+      } catch (err) {
+        showBanner(err instanceof Error ? err.message : '释放失败', 'error');
+      }
+    },
+    [apiClient, refreshState, showBanner],
+  );
+
+  const handleCreateProject = useCallback(
+    async (input: NewProjectInput) => {
+      try {
+        const agentTeam = await apiClient.createAgentTeam({
+          name: `${input.name} · Agent 团队`,
+          description: `为项目「${input.name}」创建的项目级 Agent 团队`,
+          teamId: input.teamId,
+          teamName: input.teamName,
+          slots: input.slots,
+        });
+        const project = await apiClient.createProject({
+          name: input.name,
+          description: input.description,
+          teamId: input.teamId,
+          teamName: input.teamName,
+          agentTeamId: agentTeam.agentTeamId,
+        });
+        const started = await apiClient.startProject(project.projectId);
+        applyState(started.state);
+        setNewProjectOpen(false);
+        navigate({ section: 'home', tab: null });
+        showBanner(`项目《${project.name}》已创建并启动`, 'success');
+      } catch (err) {
+        showBanner(err instanceof Error ? err.message : '创建项目失败', 'error');
+      }
+    },
+    [apiClient, applyState, navigate, showBanner],
   );
 
   const submitDecision = useCallback(
@@ -425,6 +521,42 @@ export function App() {
   const hasActiveRun = Boolean(state?.hasActiveRun && state.run);
   const perspective = derivePerspective(state?.rbacContext);
 
+  // 强制改密必须发生在任何页面（包括 #/gallery）之前，避免通过 hash 绕开弹窗。
+  if (mustChangePassword) {
+    return (
+      <div className="auth-screen">
+        <div className="auth-card" style={{ textAlign: 'center', padding: 32 }}>
+          <div className="cz-empty-squad" style={{ marginBottom: 12 }}>
+            <Buddy roleOrStage="PM_AGENT" mood="waiting" size={64} />
+          </div>
+          <h1 className="auth-title">先改一下口令</h1>
+          <p className="auth-subtitle">
+            账号 {authUser?.username ?? ''} 还在使用初始或临时口令，改完就能进入工作室。
+          </p>
+        </div>
+        <ChangePasswordModal
+          open
+          forced
+          username={authUser?.username}
+          apiClient={apiClient}
+          onSuccess={() => void handlePasswordChanged()}
+          onClose={() => undefined}
+          onLogout={() => void handleLogout()}
+        />
+        <NewProjectModal
+          open={newProjectOpen}
+          teams={state?.availableTeams ?? []}
+          agentProfiles={state?.agentProfiles ?? []}
+          defaultTeamId={state?.rbacContext?.currentUser.teamId}
+          onClose={() => setNewProjectOpen(false)}
+          onSubmit={(input) => void handleCreateProject(input)}
+        />
+
+        <Toast toast={toast} onClose={() => setToast(null)} />
+      </div>
+    );
+  }
+
   if (routeTarget === 'gallery') {
     return (
       <>
@@ -450,9 +582,15 @@ export function App() {
           </div>
           <h2>还没有打开的项目</h2>
           <p>点下面的按钮挑一个现成的示例，或者用大白话写下你想做的点子，小队马上开始配合干活。</p>
-          <button type="button" className="cz-btn-go" onClick={() => setModalOpen(true)}>
-            ＋ 开个新项目试试
-          </button>
+          {perspective.isAdmin ? (
+            <button type="button" className="cz-btn-go" onClick={() => setNewProjectOpen(true)}>
+              ＋ 创建项目
+            </button>
+          ) : (
+            <p style={{ fontSize: 12.5, color: 'var(--cz-ink-3)' }}>
+              项目由管理员创建；普通成员进入项目后认领 Agent。
+            </p>
+          )}
         </div>
       );
     }
@@ -472,7 +610,7 @@ export function App() {
             onOpenProcess={() => navigate({ section: 'projects', tab: 'process' })}
             onOpenDialogues={(stageId) => openDialogues(stageId)}
             onOpenDeliverables={() => navigate({ section: 'projects', tab: 'docs' })}
-            onOpenNewProposal={() => setModalOpen(true)}
+            onOpenNewProposal={() => setNewProjectOpen(true)}
           />
         );
       case 'dialogues':
@@ -504,7 +642,7 @@ export function App() {
             onOpenDrawer={setDrawer}
             onOpenDeliverables={() => navigate({ section: 'projects', tab: 'docs' })}
             onOpenProcess={() => navigate({ section: 'projects', tab: 'process' })}
-            onOpenNewProposal={() => setModalOpen(true)}
+            onOpenNewProposal={() => setNewProjectOpen(true)}
           />
         );
       case 'projects':
@@ -558,7 +696,14 @@ export function App() {
         return (
           <ProjectsHubView
             state={state}
-            onOpenNewProposal={() => setModalOpen(true)}
+            onOpenNewProposal={() => setNewProjectOpen(true)}
+            onClaimAgent={(projectId, slotId) => void handleClaimProjectAgent(projectId, slotId)}
+            onReleaseAgent={(projectId, slotId) =>
+              void handleReleaseProjectAgent(projectId, slotId)
+            }
+            onUpdateAgentConfig={(projectId, slotId, patch) =>
+              void handleUpdateProjectAgentConfig(projectId, slotId, patch)
+            }
             onOpenDialogues={(runId) => {
               void act(() => apiClient.selectRun(runId)).then(() => openDialogues());
             }}
@@ -591,13 +736,7 @@ export function App() {
           );
         }
         if (location.tab === 'market') {
-          return (
-            <MarketplaceView
-              apiClient={apiClient}
-              state={state}
-              onBanner={showBanner}
-            />
-          );
+          return <MarketplaceView apiClient={apiClient} state={state} onBanner={showBanner} />;
         }
         if (location.tab === 'notes') {
           return (
@@ -642,7 +781,7 @@ export function App() {
         onTemplateChange={(fileName) =>
           void act(() => apiClient.switchWorkflowTemplate(fileName), '已切到新的协作流程模板')
         }
-        onOpenNewProposal={() => setModalOpen(true)}
+        onOpenNewProposal={() => setNewProjectOpen(true)}
         onOpenProfile={() => openProjectProfileDrawer(state, setDrawer)}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
         onOpenLogin={() => setLoginModalOpen(true)}
@@ -654,52 +793,16 @@ export function App() {
         {renderPage()}
       </AppShell>
 
-      <Toast toast={toast} onClose={() => setToast(null)} />
-
-      <NewProposalModal
-        open={modalOpen}
-        teams={state?.availableTeams}
-        blueprints={state?.workflowBlueprints}
+      <NewProjectModal
+        open={newProjectOpen}
+        teams={state?.availableTeams ?? []}
+        agentProfiles={state?.agentProfiles ?? []}
         defaultTeamId={state?.rbacContext?.currentUser.teamId}
-        canChooseTeam={Boolean(
-          state?.rbacContext?.currentUser.isProjectAdmin || authMode === 'demo_mode',
-        )}
-        onClose={() => setModalOpen(false)}
-        onSubmitCustom={(input) => {
-          void act(
-            () => apiClient.createCustomProposal(input),
-            `新项目《${input.title}》已经交给陈工和小队啦！`,
-          ).then(() => {
-            setModalOpen(false);
-            navigate({ section: 'home', tab: null });
-          });
-        }}
-        onSubmitBlueprint={(blueprintId, input) => {
-          void act(
-            () =>
-              apiClient.startWorkflowBlueprint(blueprintId, {
-                title: input.title,
-                summary: input.summary,
-                requirements: input.requirements,
-                teamId: input.teamId,
-                teamName: input.teamName,
-              }),
-            `通用项目《${input.title}》已交给协作 Agent 小队！`,
-          ).then(() => {
-            setModalOpen(false);
-            navigate({ section: 'dialogues', tab: null });
-          });
-        }}
-        onLaunchPreset={(preset, label, team) => {
-          void act(
-            () => apiClient.launchPresetProposal(preset, team),
-            `已打开示例项目：${label}`,
-          ).then(() => {
-            setModalOpen(false);
-            navigate({ section: 'home', tab: null });
-          });
-        }}
+        onClose={() => setNewProjectOpen(false)}
+        onSubmit={(input) => void handleCreateProject(input)}
       />
+
+      <Toast toast={toast} onClose={() => setToast(null)} />
 
       <ChangePasswordModal
         open={mustChangePassword || passwordModalOpen}
@@ -728,14 +831,10 @@ function openProjectProfileDrawer(
   const user = state.rbacContext?.currentUser;
   const dsl = state.workflowDslSummary;
   const sandbox = state.sandboxWorkspaceSummary;
-  const metaMap = (id: string) => stageMeta(id).shortName;
-  const mySteps = (user?.ownedStageIds ?? [])
-    .filter((id) => id !== 'STAGE_0_INITIATION')
-    .map(metaMap);
   const perspective = user
-    ? user.isProjectAdmin
-      ? `当前身份：${user.displayName}（项目负责人）— 所有步骤都可以拍板和调整规则。`
-      : `当前身份：${user.displayName}（${user.jobTitle}）— 可以看全部进度并留言，负责拍板：${mySteps.join('、') || '暂无'}。`
+    ? user.isAdmin
+      ? `当前身份：${user.displayName}（管理员）— 可以处理任意环节的门禁、留言与 Approve / Reject。`
+      : `当前身份：${user.displayName}（${user.jobTitle}）— 可以查看全部进度；认领项目内 Agent 后可管理其配置并参与对应门禁。`
     : '';
   const sandboxFiles = sandbox?.generatedFiles ?? [];
   const decisions = state.humanDecisions ?? [];

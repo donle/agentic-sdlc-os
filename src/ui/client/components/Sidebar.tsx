@@ -4,7 +4,7 @@
  */
 
 import type { DashboardStateDto } from '../types.ts';
-import { AgentAvatar } from './AgentAvatar.tsx';
+import { Buddy } from './Buddy.tsx';
 
 export type RouteKey =
   | 'projects'
@@ -147,8 +147,6 @@ export function Sidebar({
     (n) => n.requiresHumanAction && !n.resolved,
   ).length;
 
-  const ownedNames = (user?.ownedStageIds ?? []).filter((id) => id !== 'STAGE_0_INITIATION');
-
   return (
     <aside className="app-sidebar">
       <div className="sidebar-brand">
@@ -159,16 +157,11 @@ export function Sidebar({
         </div>
       </div>
 
-      <div className={`user-identity-card ${user?.isProjectAdmin ? 'admin-tier' : ''}`}>
+      <div className={`user-identity-card ${user?.isAdmin ? 'admin-tier' : ''}`}>
         <div
           style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}
         >
-          <AgentAvatar
-            roleOrStage={user?.counterpartAgentRole ?? 'SUPERVISOR_AGENT'}
-            size="md"
-            mood="working"
-            showMoodBadge
-          />
+          <Buddy look="human" size={44} mood="idle" title={user?.displayName ?? '成员'} />
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{ fontSize: 14, fontWeight: 700, lineHeight: 1.25 }}>
               {user?.displayName ?? ''}
@@ -186,11 +179,11 @@ export function Sidebar({
             marginTop: 4,
           }}
         >
-          <span className={`pill ${user?.isProjectAdmin ? 'pill-purple' : 'pill-blue'}`}>
+          <span className={`pill ${user?.isAdmin ? 'pill-purple' : 'pill-blue'}`}>
             {user?.avatarBadge ?? 'USER'}
           </span>
-          <span className={`pill ${user?.isProjectAdmin ? 'pill-purple' : 'pill-cyan'}`}>
-            {user?.isProjectAdmin ? '项目最高管理员' : '环节专业负责人'}
+          <span className={`pill ${user?.isAdmin ? 'pill-purple' : 'pill-cyan'}`}>
+            {user?.isAdmin ? '管理员' : '普通成员'}
           </span>
         </div>
         <div
@@ -202,9 +195,9 @@ export function Sidebar({
             marginTop: 2,
           }}
         >
-          {user?.isProjectAdmin
-            ? '负责范围: 全流程所有步骤均可拍板确认与管理'
-            : `负责确认步骤: ${ownedNames.length > 0 ? ownedNames.join('、') : '暂无'}`}
+          {user?.isAdmin
+            ? '权限范围：Agent 团队、项目、账号与全部门禁'
+            : '权限范围：认领项目内 Agent、管理其配置并参与门禁'}
         </div>
       </div>
 

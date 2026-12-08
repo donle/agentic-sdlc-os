@@ -139,9 +139,11 @@ export function NowActionCard({
           <button type="button" className="cz-btn-go" onClick={onOpenDeliverables}>
             去看看所有成果 →
           </button>
-          <button type="button" className="cz-btn-soft" onClick={onOpenNewProposal}>
-            ＋ 再开个新项目
-          </button>
+          {state.rbacContext?.currentUser.isAdmin ? (
+            <button type="button" className="cz-btn-soft" onClick={onOpenNewProposal}>
+              ＋ 再创建项目
+            </button>
+          ) : null}
         </div>
       </section>
     );

@@ -22,7 +22,6 @@ import {
   Text,
 } from '../../kit/index.ts';
 import type { WorkbenchApiClient } from '../WorkbenchApiClient.ts';
-import { stageMeta } from '../lib/display.ts';
 import type {
   AuthUserDto,
   DashboardStateDto,
@@ -30,42 +29,6 @@ import type {
   ModelBaselineCheckDto,
   RuntimeLlmGatewayStatusDto,
 } from '../types.ts';
-
-const STAGE_OPTIONS: ReadonlyArray<{ id: string; label: string }> = [
-  { id: 'STAGE_0_INITIATION', label: '0. 立项' },
-  { id: 'STAGE_1_PM', label: '1. PM 需求' },
-  { id: 'STAGE_2_PD', label: '2. PD 设计' },
-  { id: 'STAGE_3A_TECH_SPEC', label: '3a. 架构设计' },
-  { id: 'STAGE_3B_ENGINEER', label: '3b. 工程师编码' },
-  { id: 'STAGE_4_QA', label: '4. QA 测试' },
-  { id: 'STAGE_5_DA', label: '5. DA 复盘' },
-];
-
-const DOMAIN_AGENT_PRESETS: ReadonlyArray<{
-  domain: string;
-  agentRole: string;
-  label: string;
-}> = [
-  { domain: 'PRODUCT_MANAGEMENT', agentRole: 'PM_AGENT', label: '产品管理 (PM_AGENT)' },
-  { domain: 'PRODUCT_DESIGN_UX', agentRole: 'PD_AGENT', label: '交互与设计 (PD_AGENT)' },
-  {
-    domain: 'SYSTEM_ARCHITECTURE',
-    agentRole: 'TECH_LEAD_AGENT',
-    label: '系统架构 (TECH_LEAD_AGENT)',
-  },
-  {
-    domain: 'SOFTWARE_ENGINEERING',
-    agentRole: 'ENGINEER_AGENT',
-    label: '软件研发 (ENGINEER_AGENT)',
-  },
-  { domain: 'QUALITY_ASSURANCE', agentRole: 'QA_AGENT', label: '质量保证 (QA_AGENT)' },
-  { domain: 'DATA_ANALYTICS', agentRole: 'DA_AGENT', label: '数据分析 (DA_AGENT)' },
-  {
-    domain: 'GLOBAL_ADMINISTRATION',
-    agentRole: 'SUPERVISOR_AGENT',
-    label: '全局管理 (SUPERVISOR_AGENT)',
-  },
-];
 
 export function AdminGovernanceView({
   state,
@@ -82,7 +45,7 @@ export function AdminGovernanceView({
   onRefreshState: () => Promise<void>;
   onBanner: (message: string, type: 'error' | 'success') => void;
 }) {
-  const isAdmin = Boolean(state.rbacContext?.currentUser.isProjectAdmin);
+  const isAdmin = Boolean(state.rbacContext?.currentUser.isAdmin);
   const [maxTurns, setMaxTurns] = useState(3);
   const [riskThreshold, setRiskThreshold] = useState(60);
   const [allowCross, setAllowCross] = useState(true);
@@ -96,12 +59,8 @@ export function AdminGovernanceView({
   const [newDisplayName, setNewDisplayName] = useState('');
   const [newJobTitle, setNewJobTitle] = useState('研发工程师');
   const [newDepartment, setNewDepartment] = useState('核心产品研发部');
-  const [newTier, setNewTier] = useState<'PROJECT_ADMIN' | 'STAGE_SPECIALIST'>('STAGE_SPECIALIST');
-  const [newDomain, setNewDomain] = useState('SOFTWARE_ENGINEERING');
-  const [newStages, setNewStages] = useState<string[]>(['STAGE_3B_ENGINEER']);
+  const [newTier, setNewTier] = useState<'ADMIN' | 'MEMBER'>('MEMBER');
   const [newTeamId, setNewTeamId] = useState('team-core-platform');
-  const [editingUserId, setEditingUserId] = useState<string | null>(null);
-  const [editingStages, setEditingStages] = useState<string[]>([]);
   const [issuedCredentialHint, setIssuedCredentialHint] = useState<string | null>(null);
 
   const [llmStatus, setLlmStatus] = useState<RuntimeLlmGatewayStatusDto | null>(null);
@@ -154,17 +113,12 @@ export function AdminGovernanceView({
   const currentUserId = state.rbacContext?.currentUser.userId;
   const adminUsersById = new Map(adminUsers.map((u) => [u.userId, u]));
 
-  const toggleStageInList = (list: string[], stageId: string): string[] =>
-    list.includes(stageId) ? list.filter((s) => s !== stageId) : [...list, stageId];
-
   const handleCreateUser = async (ev: FormEvent) => {
     ev.preventDefault();
     if (!newUsername.trim() || !newDisplayName.trim()) {
       onBanner('请填写账号用户名与展示姓名', 'error');
       return;
     }
-    const preset =
-      DOMAIN_AGENT_PRESETS.find((p) => p.domain === newDomain) ?? DOMAIN_AGENT_PRESETS[3];
     const teamSpec = (state.availableTeams ?? []).find((t) => t.teamId === newTeamId);
     try {
       const created = await apiClient.createAdminUser({
@@ -173,9 +127,6 @@ export function AdminGovernanceView({
         jobTitle: newJobTitle.trim() || '团队成员',
         department: newDepartment.trim(),
         tier: newTier,
-        specialistDomain: preset.domain,
-        counterpartAgentRole: preset.agentRole,
-        ownedStageIds: newStages,
         teamId: teamSpec?.teamId ?? newTeamId,
         teamName: teamSpec?.teamName,
       });
@@ -196,10 +147,10 @@ export function AdminGovernanceView({
   return (
     <Stack gap="loose">
       <Panel
-        title="团队成员目录与步骤分工权限表"
+        title="用户与成员管理"
         actions={
           <Inline wrap>
-            <StatusChip tone="brand">全员共享项目与评论 · 按专长步骤分配确认权限</StatusChip>
+            <StatusChip tone="brand">管理员 / 普通成员 · 项目级 Agent 认领</StatusChip>
             {isAdmin ? (
               <Button
                 size="sm"
@@ -225,7 +176,7 @@ export function AdminGovernanceView({
           ) : null}
 
           {isAdmin && showCreateForm ? (
-            <Card inset title="创建新企业成员 (F2)">
+            <Card inset title="创建新用户">
               <form
                 className="col-stack"
                 style={{ gap: 10 }}
@@ -259,24 +210,13 @@ export function AdminGovernanceView({
                 </div>
                 <div className="form-row">
                   <ChoiceRow
-                    ariaLabel="成员角色层级"
+                    ariaLabel="用户身份"
                     value={newTier}
-                    onChange={(val) =>
-                      setNewTier(val === 'PROJECT_ADMIN' ? 'PROJECT_ADMIN' : 'STAGE_SPECIALIST')
-                    }
+                    onChange={(val) => setNewTier(val === 'ADMIN' ? 'ADMIN' : 'MEMBER')}
                     options={[
-                      { value: 'STAGE_SPECIALIST', label: '环节专业负责人' },
-                      { value: 'PROJECT_ADMIN', label: '项目最高管理员' },
+                      { value: 'MEMBER', label: '普通成员' },
+                      { value: 'ADMIN', label: '管理员' },
                     ]}
-                  />
-                  <ChoiceRow
-                    ariaLabel="专业领域与搭档 Agent"
-                    value={newDomain}
-                    onChange={setNewDomain}
-                    options={DOMAIN_AGENT_PRESETS.map((p) => ({
-                      value: p.domain,
-                      label: p.label,
-                    }))}
                   />
                   {(state.availableTeams ?? []).length > 0 ? (
                     <ChoiceRow
@@ -290,20 +230,10 @@ export function AdminGovernanceView({
                     />
                   ) : null}
                 </div>
-                <Inline wrap>
-                  <Text variant="xs" tone="secondary">
-                    负责把关步骤：
-                  </Text>
-                  {STAGE_OPTIONS.map((st) => (
-                    <Tick
-                      key={st.id}
-                      checked={newStages.includes(st.id)}
-                      onChange={() => setNewStages((prev) => toggleStageInList(prev, st.id))}
-                    >
-                      {st.label}
-                    </Tick>
-                  ))}
-                </Inline>
+                <Text variant="xs" tone="secondary">
+                  普通成员不绑定 Agent 岗位；进入项目后可认领项目内
+                  Agent，管理其知识库/插件并参与对应门禁。
+                </Text>
                 <Inline>
                   <Button type="submit" size="sm" variant="primary">
                     确认创建并生成临时口令
@@ -321,22 +251,17 @@ export function AdminGovernanceView({
               <thead>
                 <tr>
                   <th>团队成员</th>
-                  <th>角色层级</th>
+                  <th>用户身份</th>
                   <th>岗位与所属部门</th>
-                  <th>协同搭档 Agent</th>
-                  <th>负责把关确认的研发步骤</th>
+                  <th>Team</th>
                   <th>状态 / 操作</th>
                 </tr>
               </thead>
               <tbody>
                 {(adminUsers.length > 0 ? adminUsers : roster).map((u) => {
                   const authRec = adminUsersById.get(u.userId);
-                  const isUserAdmin = u.tier === 'PROJECT_ADMIN';
+                  const isUserAdmin = u.tier === 'ADMIN';
                   const status = authRec?.status ?? 'ACTIVE';
-                  const stepNames = (u.ownedStageIds ?? [])
-                    .filter((id) => id !== 'STAGE_0_INITIATION')
-                    .map((id) => stageMeta(id).shortName);
-                  const isEditing = editingUserId === u.userId;
 
                   return (
                     <tr
@@ -360,7 +285,7 @@ export function AdminGovernanceView({
                       </td>
                       <td>
                         <StatusChip tone={isUserAdmin ? 'violet' : 'cyan'}>
-                          {isUserAdmin ? '项目最高管理员' : '环节专业负责人'}
+                          {isUserAdmin ? '管理员' : '普通成员'}
                         </StatusChip>
                       </td>
                       <td>
@@ -373,63 +298,7 @@ export function AdminGovernanceView({
                         ) : null}
                       </td>
                       <td>
-                        <code>{u.counterpartAgentRole}</code>
-                      </td>
-                      <td>
-                        {isEditing ? (
-                          <Inline wrap>
-                            {STAGE_OPTIONS.map((st) => (
-                              <Tick
-                                key={st.id}
-                                checked={editingStages.includes(st.id)}
-                                onChange={() =>
-                                  setEditingStages((prev) => toggleStageInList(prev, st.id))
-                                }
-                              >
-                                {st.label}
-                              </Tick>
-                            ))}
-                            <Button
-                              size="sm"
-                              variant="primary"
-                              onClick={async () => {
-                                try {
-                                  await apiClient.updateAdminUser(u.userId, {
-                                    ownedStageIds: editingStages,
-                                  });
-                                  setEditingUserId(null);
-                                  await loadAdminDirectoryAndAudit();
-                                  await onRefreshState();
-                                  onBanner(`已更新 [${u.displayName}] 的负责步骤`, 'success');
-                                } catch (err) {
-                                  onBanner(
-                                    err instanceof Error ? err.message : '更新步骤失败',
-                                    'error',
-                                  );
-                                }
-                              }}
-                            >
-                              保存
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={() => setEditingUserId(null)}
-                            >
-                              取消
-                            </Button>
-                          </Inline>
-                        ) : isUserAdmin ? (
-                          <StatusChip tone="violet">全流程拍板确认 + 流程规则管理</StatusChip>
-                        ) : (
-                          <Inline wrap>
-                            {stepNames.map((s) => (
-                              <StatusChip tone="brand" key={s}>
-                                {s}
-                              </StatusChip>
-                            ))}
-                          </Inline>
-                        )}
+                        {u.teamName ? <StatusChip tone="brand">{u.teamName}</StatusChip> : '—'}
                       </td>
                       <td>
                         <Inline wrap>
@@ -452,12 +321,26 @@ export function AdminGovernanceView({
                               <Button
                                 size="sm"
                                 variant="ghost"
-                                onClick={() => {
-                                  setEditingUserId(u.userId);
-                                  setEditingStages([...u.ownedStageIds]);
+                                onClick={async () => {
+                                  try {
+                                    await apiClient.updateAdminUser(u.userId, {
+                                      tier: isUserAdmin ? 'MEMBER' : 'ADMIN',
+                                    });
+                                    await loadAdminDirectoryAndAudit();
+                                    await onRefreshState();
+                                    onBanner(
+                                      `已将 [${u.displayName}] 设为${isUserAdmin ? '普通成员' : '管理员'}`,
+                                      'success',
+                                    );
+                                  } catch (err) {
+                                    onBanner(
+                                      err instanceof Error ? err.message : '调整身份失败',
+                                      'error',
+                                    );
+                                  }
                                 }}
                               >
-                                改权
+                                {isUserAdmin ? '设为普通成员' : '设为管理员'}
                               </Button>
                               <Button
                                 size="sm"
@@ -710,7 +593,7 @@ export function AdminGovernanceView({
               />
             </div>
             <Tick checked={allowCross} onChange={setAllowCross}>
-              允许各环节负责人通过总管发起跨步骤回退
+              允许项目成员通过总管发起跨步骤回退（管理员不受限）
             </Tick>
             <Inline wrap>
               <Button

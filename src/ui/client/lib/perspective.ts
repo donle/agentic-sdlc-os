@@ -5,13 +5,12 @@
 
 import type { RbacContextDto, StageAccessEvaluationDto } from '../types.ts';
 
-export type PerspectiveLevel = 'L3' | 'L2_L1';
+export type PerspectiveLevel = 'ADMIN' | 'MEMBER';
 export type StageDensity = 'L2' | 'L1';
 
 export interface PerspectiveState {
   readonly level: PerspectiveLevel;
   readonly isAdmin: boolean;
-  readonly ownedStageIds: ReadonlyArray<string>;
   readonly badgeText: string;
   readonly summaryText: string;
   readonly getStageDensity: (stageId: string) => StageDensity;
@@ -21,52 +20,37 @@ export interface PerspectiveState {
 }
 
 export function derivePerspective(rbacContext?: RbacContextDto): PerspectiveState {
-  const isAdmin = Boolean(rbacContext?.currentUser.isProjectAdmin);
-  const ownedStageIds = rbacContext?.currentUser.ownedStageIds ?? [];
+  const isAdmin = Boolean(rbacContext?.currentUser.isAdmin);
   const matrix: Readonly<Record<string, StageAccessEvaluationDto>> =
     rbacContext?.stageAccessMatrix ?? {};
-  const level: PerspectiveLevel = isAdmin ? 'L3' : 'L2_L1';
+  const level: PerspectiveLevel = isAdmin ? 'ADMIN' : 'MEMBER';
 
-  const getStageDensity = (stageId: string): StageDensity => {
-    if (isAdmin) {
-      return 'L2';
-    }
-    const access = matrix[stageId];
-    if (access) {
-      return access.isDirectDomainOwner || access.canApproveOrArbitrate ? 'L2' : 'L1';
-    }
-    return ownedStageIds.includes(stageId) ? 'L2' : 'L1';
-  };
+  // 普通成员也可以查看全部阶段的交付物与运行记录；限制只发生在“参与门禁”，
+  // 由项目级 Agent 认领决定。因此不再按用户岗位把阶段收敛成 L1 摘要。
+  const getStageDensity = (_stageId: string): StageDensity => 'L2';
 
   const isStageAdminOverride = (stageId: string): boolean => {
     return Boolean(matrix[stageId]?.isAdminOverride);
   };
 
   const canApproveStage = (stageId: string): boolean => {
-    return Boolean(matrix[stageId]?.canApproveOrArbitrate);
+    return isAdmin || Boolean(matrix[stageId]?.canApproveOrArbitrate);
   };
 
   const getDenialReason = (stageId: string): string | null => {
-    const access = matrix[stageId];
-    if (access?.denialReason) {
-      return access.denialReason;
+    if (isAdmin) {
+      return null;
     }
-    if (getStageDensity(stageId) === 'L1') {
-      return '仅该步骤对应领域的负责人与项目管理员可查看完整交付物与执行签核';
-    }
-    return null;
+    return matrix[stageId]?.denialReason ?? null;
   };
 
   return {
     level,
     isAdmin,
-    ownedStageIds,
-    badgeText: isAdmin
-      ? 'L3 全局管理视角 · 全阶段展开'
-      : `L2 负责 ${ownedStageIds.length} 个阶段 · L1 其余仅结论摘要`,
+    badgeText: isAdmin ? '管理员 · 全阶段查看与审批' : '普通成员 · 可查看全部阶段',
     summaryText: isAdmin
-      ? '全局 KPI / 分支演化 / 跨阶段签核与规则配置全量解锁'
-      : '你负责的阶段完整展示交付物与推演证据；他人阶段收敛为结论摘要',
+      ? '可处理任意环节的门禁、留言与 Approve / Reject'
+      : '认领项目内 Agent 后，可管理其配置并参与对应门禁；未认领时只读',
     getStageDensity,
     isStageAdminOverride,
     canApproveStage,

@@ -250,9 +250,7 @@ export function AppShell(props: AppShellProps) {
   const currentActor = state?.rbacContext?.currentUser;
   const roster = state?.rbacContext?.roster ?? [];
   const canSwitchActor =
-    authMode === 'demo_mode' ||
-    authUser?.tier === 'PROJECT_ADMIN' ||
-    impersonatingAdmin?.tier === 'PROJECT_ADMIN';
+    authMode === 'demo_mode' || authUser?.tier === 'ADMIN' || impersonatingAdmin?.tier === 'ADMIN';
   const rawActiveTemplate = state?.workflowDslSummary?.activeTemplateFile ?? 'enterprise_sdlc.yaml';
   const activeTemplateName = rawActiveTemplate.split(/[\\/]/).pop() ?? 'enterprise_sdlc.yaml';
   const templateOptions: ReadonlyArray<WorkflowTemplateItemDto> =
@@ -280,9 +278,11 @@ export function AppShell(props: AppShellProps) {
           </span>
         </button>
 
-        <button type="button" className="cz-new-btn" onClick={props.onOpenNewProposal}>
-          <span aria-hidden="true">＋</span> 开个新项目
-        </button>
+        {perspective.isAdmin ? (
+          <button type="button" className="cz-new-btn" onClick={props.onOpenNewProposal}>
+            <span aria-hidden="true">＋</span> 创建项目
+          </button>
+        ) : null}
 
         <nav className="cz-nav" style={{ '--cz-active': activeIndex } as React.CSSProperties}>
           <span className="cz-nav-blob" aria-hidden="true" />
@@ -330,7 +330,7 @@ export function AppShell(props: AppShellProps) {
                           setMeOpen(false);
                         }}
                       >
-                        <AgentAvatar roleOrStage={member.counterpartAgentRole} size="xs" />
+                        <Buddy look="human" size={26} mood="idle" title={member.displayName} />
                         <span>{humanizeText(member.displayName)}</span>
                       </button>
                     ))}

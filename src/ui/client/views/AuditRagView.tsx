@@ -19,6 +19,7 @@ import {
 } from '../../kit/index.ts';
 import type { WorkbenchApiClient } from '../WorkbenchApiClient.ts';
 import { auditActorIcon, formatRelativeTime } from '../lib/display.ts';
+import { personaFor } from '../lib/agentPersona.ts';
 import { chineseStageTitle, humanizeText } from '../lib/plainLanguage.ts';
 import type { DashboardStateDto, RagQueryMatchDto } from '../types.ts';
 
@@ -74,7 +75,7 @@ export function AuditRagView({
                 key={entry.entryId}
                 leading={<span>{auditActorIcon(entry.actionType)}</span>}
                 title={humanizeText(entry.summary)}
-                meta={`${humanizeText(entry.actor)} · ${formatRelativeTime(entry.timestampIso)}`}
+                meta={`${entry.actorType === 'AGENT' ? 'Agent' : entry.actorType === 'ADMIN' ? '管理员' : entry.actorType === 'USER' ? '用户' : '系统'} · ${entry.actorType === 'AGENT' ? personaFor(entry.agentId ?? entry.actor).personName : humanizeText(entry.actor)} · ${formatRelativeTime(entry.timestampIso)}`}
               />
             ))
           )}

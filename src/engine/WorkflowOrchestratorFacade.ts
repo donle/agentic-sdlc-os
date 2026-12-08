@@ -59,6 +59,7 @@ import { AgentPlaygroundService } from '../agents/training/AgentPlaygroundServic
 import { MetaArchitectService } from './MetaArchitectService.ts';
 import { MarketplaceInstallService } from './MarketplaceInstallService.ts';
 import { TeamConfigStore } from './TeamConfigStore.ts';
+import { ProjectStore } from './ProjectStore.ts';
 import { WorkflowBlueprintStore } from './WorkflowBlueprintStore.ts';
 import {
   AgentRole,
@@ -69,8 +70,13 @@ import {
   SnapshotLifecycleState,
   WorkflowStageId,
 } from '../domain/enums.ts';
+import type { Project } from '../domain/project.ts';
 import type { ScenarioHints } from '../domain/scenario.ts';
-import { DEFAULT_PROJECT_TEAMS, resolveTeamMeta } from '../domain/rbac.ts';
+import {
+  DEFAULT_PROJECT_TEAMS,
+  resolveTeamMeta,
+  type StageAccessEvaluation,
+} from '../domain/rbac.ts';
 import {
   AgentUserNotification,
   HumanDecisionRecord,
@@ -95,7 +101,7 @@ import {
   RetrospectiveTaskRunner,
 } from '../telemetry/RetrospectiveTaskRunner.ts';
 import { DagWorkflowStateEngine, WorkflowRunState } from './DagWorkflowStateEngine.ts';
-import { ImmutableAuditLedger } from './ImmutableAuditLedger.ts';
+import { AuditTrailEntry, ImmutableAuditLedger } from './ImmutableAuditLedger.ts';
 import {
   type PersistedGovernanceConfig,
   PersistenceRepository,
@@ -153,6 +159,7 @@ export class WorkflowOrchestratorFacade {
   public readonly pluginRegistry: AgentPluginRegistry;
   public readonly blueprintStore: WorkflowBlueprintStore;
   public readonly teamConfigStore: TeamConfigStore;
+  public readonly projectStore: ProjectStore;
   public readonly marketplace: MarketplaceInstallService;
   public readonly builtinRuntime: BuiltinAgentRuntime;
   public readonly acpRuntime: AcpRuntimeAdapter;
@@ -511,6 +518,9 @@ export class WorkflowOrchestratorFacade {
     });
     this.blueprintStore.seedGeneralPurposeBlueprints(this.agentConfigStore);
     this.teamConfigStore = new TeamConfigStore();
+    this.projectStore = new ProjectStore(
+      path.join(this.persistenceRepo.getStorageDir(), 'projects.json'),
+    );
     this.marketplace = new MarketplaceInstallService({
       agentConfigStore: this.agentConfigStore,
       blueprintStore: this.blueprintStore,
@@ -574,6 +584,33 @@ export class WorkflowOrchestratorFacade {
       this.syncPersistenceState();
     }
     return comment;
+  }
+
+  /** 记录项目内的用户操作（认领、配置修改、门禁留言），与 Agent 事件区分。 */
+  public recordProjectUserOperation(params: {
+    runId: string;
+    stageId: string;
+    actorUserId: string;
+    actionType: string;
+    summary: string;
+    metadata?: Record<string, unknown>;
+  }): void {
+    const user = this.rbacService.getUserStrict(params.actorUserId);
+    this.auditLedger.recordUserOperation(
+      new AuditTrailEntry({
+        entryId: `AUDIT-USER-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        runId: params.runId,
+        branchId: this.stateEngine.getRunOrThrow(params.runId).getActiveBranchId(),
+        stageId: params.stageId as WorkflowStageId,
+        actor: user.displayName,
+        actorType: user.isAdmin() ? 'ADMIN' : 'USER',
+        actorUserId: user.userId,
+        actionType: params.actionType,
+        summary: params.summary,
+        metadata: params.metadata,
+      }),
+    );
+    this.syncPersistenceState();
   }
 
   /** AUDIT-9：恢复持久化的团队评论（幂等去重，不重新触发持久化） */
@@ -695,11 +732,73 @@ export class WorkflowOrchestratorFacade {
   }
 
   /**
+   * 把标准流水线蓝图克隆成只属于本次项目的运行蓝图。
+   * 每个岗位的 boundAgentId 换成该项目的 ProjectAgent，从而让知识库、插件和技能进入 DAG。
+   * 不写回蓝图仓库，避免项目副本污染可复用模板。
+   */
+  public buildProjectRuntimeBlueprint(project: Project): WorkflowBlueprint {
+    const template = this.blueprintStore.getBlueprint(this.dslConfig.id);
+    if (!template) {
+      throw new Error(`未找到标准工作流蓝图: ${this.dslConfig.id}`);
+    }
+    const frozen = JSON.parse(JSON.stringify(template)) as WorkflowBlueprint;
+    const agentsBySlot = new Map(project.agents.map((agent) => [agent.slotId, agent]));
+    const missing: string[] = [];
+    const nodes = frozen.nodes.map((node) => {
+      const bound = agentsBySlot.get(node.nodeId);
+      if (!bound) {
+        missing.push(node.nodeId);
+        return node;
+      }
+      if (!this.agentConfigStore.getProfile(bound.projectAgentId)) {
+        throw new Error(`项目 Agent 配置不存在: ${bound.projectAgentId}`);
+      }
+      return {
+        ...node,
+        slotName: bound.slotName,
+        boundAgentId: bound.projectAgentId,
+      };
+    });
+    if (missing.length > 0) {
+      throw new Error(`项目 Agent 团队未覆盖工作流岗位: ${missing.join(', ')}`);
+    }
+    return {
+      ...frozen,
+      blueprintId: `${template.blueprintId}__${project.projectId}`,
+      name: `${project.name} 运行蓝图`,
+      description: `项目 ${project.projectId} 的运行期蓝图，岗位绑定到项目内 Agent`,
+      isBuiltinTemplate: false,
+      status: 'READY',
+      nodes,
+    };
+  }
+
+  public async startProjectWorkflow(params: {
+    project: Project;
+    proposal: ProjectProposalContract;
+    initiatorActor: string;
+    initiatorUserId?: string;
+    scenarioHints?: ScenarioHints;
+  }): Promise<WorkflowRunState> {
+    return await this.startBlueprintWorkflow({
+      blueprint: this.buildProjectRuntimeBlueprint(params.project),
+      proposal: params.proposal,
+      initiatorActor: params.initiatorActor,
+      initiatorUserId: params.initiatorUserId,
+      teamId: params.project.teamId,
+      teamName: params.project.teamName,
+      scenarioHints: params.scenarioHints,
+    });
+  }
+
+  /**
    * Phase 4：按自定义工作流蓝图（WorkflowBlueprint）与槽位绑定（WorkflowBinding）启动真 DAG 运行。
+   * 可传入已冻结的 blueprint，避免把项目运行蓝图写回可复用模板仓库。
    * 启动前强制校验蓝图无环且无未填充的空位槽位（boundAgentId === null 将明确阻断并提示）。
    */
   public async startBlueprintWorkflow(params: {
-    blueprintId: string;
+    blueprintId?: string;
+    blueprint?: WorkflowBlueprint;
     proposal: ProjectProposalContract;
     initiatorActor: string;
     initiatorUserId?: string;
@@ -711,9 +810,11 @@ export class WorkflowOrchestratorFacade {
     if (!validation.isValid()) {
       throw new Error(`提案契约校验不通过：${validation.getViolations().join('; ')}`);
     }
-    const blueprint = this.blueprintStore.getBlueprint(params.blueprintId);
+    const blueprint =
+      params.blueprint ??
+      (params.blueprintId ? this.blueprintStore.getBlueprint(params.blueprintId) : undefined);
     if (!blueprint) {
-      throw new Error(`未找到工作流蓝图: [${params.blueprintId}]`);
+      throw new Error(`未找到工作流蓝图: [${params.blueprintId ?? 'inline'}]`);
     }
     const knownAgentIds = new Set(this.agentConfigStore.listProfiles().map((p) => p.agentId));
     const bpCheck = validateWorkflowBlueprint(blueprint, {
@@ -863,6 +964,25 @@ export class WorkflowOrchestratorFacade {
   }
 
   /**
+   * 项目 DAG 的工程岗位不会走旧的专职 Engineer 类。
+   * 在它执行前把可运行源码和单测写入沙箱，代码页才看得到文件。
+   */
+  private ensureEngineerWorkspace(runState: WorkflowRunState): void {
+    const branchId = runState.getActiveBranchId();
+    const existing = this.sandboxManager.getWorkspaceSummary(runState.runId, branchId);
+    if (existing.generatedFiles.length > 0) {
+      return;
+    }
+    this.sandboxManager.provisionWorktreeAndWriteCode({
+      runId: runState.runId,
+      branchId,
+      proposalTitle: runState.proposal.title,
+      requirementIds: runState.proposal.coreRequirementIds,
+      requirementDescriptions: runState.proposal.requirementDescriptions,
+    });
+  }
+
+  /**
    * Phase 4 + 自我编排：真 DAG 蓝图执行循环（支持同层并行节点、动态 Map-Reduce 扇出裂变、事中断点挂起续跑、通用 NEGOTIATE/LOOP_BACK）
    */
   private async continueBlueprintExecutionUnlocked(
@@ -917,6 +1037,9 @@ export class WorkflowOrchestratorFacade {
           }
 
           runState.setNodeStatus(nodeId, 'RUNNING');
+          if (slot.nodeId === 'STAGE_3B_ENGINEER') {
+            this.ensureEngineerWorkspace(runState);
+          }
           const runtime = profile.runtime.type === 'acp' ? this.acpRuntime : this.builtinRuntime;
           const hasOutgoingDelegateEdges = blueprint.edges.some(
             (e) => e.fromNodeId === slot.nodeId && e.kind === 'DELEGATE',
@@ -2126,11 +2249,24 @@ export class WorkflowOrchestratorFacade {
 
     let effectiveReviewerLabel = params.reviewerActor;
     if (params.actorUserId) {
-      const authResult = this.rbacService.assertCanApproveStageGate(
-        params.actorUserId,
-        snapshot.stageId,
-      );
-      effectiveReviewerLabel = authResult.formattedActorLabel;
+      const actor = this.rbacService.getUserStrict(params.actorUserId);
+      if (actor.isAdmin()) {
+        const authResult = this.rbacService.assertCanApproveStageGate(
+          params.actorUserId,
+          snapshot.stageId,
+        );
+        effectiveReviewerLabel = authResult.formattedActorLabel;
+      } else {
+        const project = this.projectStore.findProjectByRunId(params.runId);
+        const claimedSlot = project?.agents.find(
+          (agent) => agent.slotId === snapshot.stageId && agent.claimedByUserId === actor.userId,
+        );
+        if (!claimedSlot) {
+          // 走统一 RBAC 报错，保持拒绝文案一致
+          this.rbacService.assertCanApproveStageGate(params.actorUserId, snapshot.stageId);
+        }
+        effectiveReviewerLabel = `${actor.displayName} (${claimedSlot?.slotName ?? snapshot.stageId} Agent 认领人)`;
+      }
     }
     effectiveReviewerLabel = appendImpersonationAttribution(
       effectiveReviewerLabel,
@@ -2639,18 +2775,46 @@ export class WorkflowOrchestratorFacade {
   ): Record<string, unknown> {
     const allRuns = this.stateEngine.getAllRuns();
     const currentUser = this.rbacService.getUserOrDefault(actorUserId);
-    const visibleRuns = currentUser.isProjectAdmin()
+    const visibleRuns = currentUser.isAdmin()
       ? allRuns
       : allRuns.filter((r) => r.teamId === currentUser.teamId);
 
+    const visibleProjects = currentUser.isAdmin()
+      ? this.projectStore.listProjects()
+      : this.projectStore.listProjects().filter((p) => p.teamId === currentUser.teamId);
+    const boundAgentIds = new Set(
+      visibleProjects.flatMap((project) => project.agents.map((agent) => agent.projectAgentId)),
+    );
+    const boundAgentProfiles = this.agentConfigStore
+      .listProfiles()
+      .filter((profile) => boundAgentIds.has(profile.agentId));
+
     const requestedRun = runId ? this.stateEngine.getRunOrThrow(runId) : undefined;
     const targetRun = requestedRun
-      ? currentUser.isProjectAdmin() || requestedRun.teamId === currentUser.teamId
+      ? currentUser.isAdmin() || requestedRun.teamId === currentUser.teamId
         ? requestedRun
         : visibleRuns[visibleRuns.length - 1]
       : visibleRuns[visibleRuns.length - 1];
 
-    const stageAccessMatrix = this.rbacService.evaluateAllStagesForUser(currentUser.userId);
+    const projectForTarget = targetRun
+      ? this.projectStore.findProjectByRunId(targetRun.runId)
+      : undefined;
+    const stageAccessMatrix: Record<string, StageAccessEvaluation> = {
+      ...this.rbacService.evaluateAllStagesForUser(currentUser.userId),
+    };
+    if (projectForTarget && !currentUser.isAdmin()) {
+      for (const agent of projectForTarget.agents) {
+        const entry = stageAccessMatrix[agent.slotId];
+        if (entry && agent.claimedByUserId === currentUser.userId) {
+          stageAccessMatrix[agent.slotId] = {
+            ...entry,
+            canApproveOrArbitrate: true,
+            isDirectDomainOwner: true,
+            denialReason: null,
+          };
+        }
+      }
+    }
     const rbacContext = {
       currentUser: currentUser.toSerializableRecord(),
       roster: this.rbacService.getAllUsers().map((u) => u.toSerializableRecord()),
@@ -2702,14 +2866,29 @@ export class WorkflowOrchestratorFacade {
         stagePipelineOrder: this.dslConfig.getStageOrder(),
         availableTeams: DEFAULT_PROJECT_TEAMS,
         availablePlugins: this.pluginRegistry.listManifests(),
+        agentProfiles: this.agentConfigStore.listCatalogProfiles(),
+        boundAgentProfiles,
+        workflowBlueprints: this.blueprintStore.listBlueprints(),
+        skillCatalog: this.skillRegistry.listSkills(),
+        knowledgeBases: this.kbEngine.listKnowledgeBases(),
         rbacContext,
         allRunsList,
+        projects: visibleProjects,
+        agentTeams: currentUser.isAdmin()
+          ? this.projectStore.listAgentTeams()
+          : this.projectStore.listAgentTeams().filter((t) => t.teamId === currentUser.teamId),
         workflowDslSummary,
         persistenceSummary,
         retrospectiveReport,
       };
     }
 
+    const engineerReached = targetRun
+      .getAllSnapshots()
+      .some((snap) => snap.stageId === 'STAGE_3B_ENGINEER');
+    if (projectForTarget && engineerReached) {
+      this.ensureEngineerWorkspace(targetRun);
+    }
     const sandboxWorkspaceSummary = this.sandboxManager.getWorkspaceSummary(
       targetRun.runId,
       targetRun.getActiveBranchId(),
@@ -2740,6 +2919,11 @@ export class WorkflowOrchestratorFacade {
       workflowDslSummary,
       persistenceSummary,
       sandboxWorkspaceSummary,
+      project: projectForTarget,
+      projects: visibleProjects,
+      agentTeams: currentUser.isAdmin()
+        ? this.projectStore.listAgentTeams()
+        : this.projectStore.listAgentTeams().filter((t) => t.teamId === currentUser.teamId),
       run: {
         runId: targetRun.runId,
         title: targetRun.proposal.title,
@@ -2775,7 +2959,9 @@ export class WorkflowOrchestratorFacade {
         resolved: n.isResolved(),
         actionOptions: n.actionOptions,
         createdAtIso: n.createdAtIso,
-        accessEvaluation: this.rbacService.evaluateStageAccess(currentUser.userId, n.stageId),
+        accessEvaluation:
+          stageAccessMatrix[n.stageId] ??
+          this.rbacService.evaluateStageAccess(currentUser.userId, n.stageId),
       })),
       liveInteractionStream: this.eventBus.getEventHistory(targetRun.runId).slice(-40).reverse(),
       liveInteractionStreamTotal: this.eventBus.getEventHistory(targetRun.runId).length,
@@ -2788,7 +2974,8 @@ export class WorkflowOrchestratorFacade {
       pmChatHistory,
       agentDialogueThreads,
       retrospectiveReport,
-      agentProfiles: this.agentConfigStore.listProfiles(),
+      agentProfiles: this.agentConfigStore.listCatalogProfiles(),
+      boundAgentProfiles,
       availablePlugins: this.pluginRegistry.listManifests(),
       workflowBlueprints: this.blueprintStore.listBlueprints(),
       skillCatalog: this.skillRegistry.listSkills(),

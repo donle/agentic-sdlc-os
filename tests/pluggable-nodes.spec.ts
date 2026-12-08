@@ -73,7 +73,7 @@ describe('J2 — AgentRegistry 注册表', () => {
       stageId: 'STAGE_7_SECURITY_AUDIT',
       agentRole: 'SECURITY_AUDITOR_AGENT',
       displayName: '安全专项审计',
-      requiredHumanRoles: ['安全审计员 (SECURITY_AUDITOR)', '最高管理员 (PROJECT_ADMIN)'],
+      requiredHumanRoles: ['安全审计员 (SECURITY_AUDITOR)', '项目管理员 (ADMIN)'],
     });
     registry.registerCustomStage({
       stageId: 'STAGE_8_UNSIGNED_NODE',
@@ -84,18 +84,17 @@ describe('J2 — AgentRegistry 注册表', () => {
     const rbac = new RbacGovernanceService(registry);
     assert.deepEqual(rbac.getRequiredRolesForStage('STAGE_7_SECURITY_AUDIT' as never), [
       '安全审计员 (SECURITY_AUDITOR)',
-      '最高管理员 (PROJECT_ADMIN)',
+      '项目管理员 (ADMIN)',
     ]);
     assert.deepEqual(
       rbac.getRequiredRolesForStage('STAGE_8_UNSIGNED_NODE' as never),
-      ['最高管理员 (PROJECT_ADMIN)'],
+      ['项目管理员 (ADMIN)'],
       '未声明映射的自定义节点缺省仅管理员',
     );
-    assert.ok(
-      rbac
-        .getRequiredRolesForStage(WorkflowStageId.STAGE_3A_TECH_SPEC)
-        .some((r) => r.includes('TECH_LEAD')),
-      '核心阶段硬表不受影响',
+    assert.deepEqual(
+      rbac.getRequiredRolesForStage(WorkflowStageId.STAGE_3A_TECH_SPEC),
+      ['项目管理员', '该 Agent 的认领人'],
+      '核心阶段由管理员或项目内 Agent 认领人参与',
     );
   });
 });

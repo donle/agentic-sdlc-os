@@ -10,7 +10,7 @@ import { ChoiceRow, StatusChip } from '../../kit/index.ts';
 import type { PerspectiveState } from '../lib/perspective.ts';
 import { humanizeText } from '../lib/plainLanguage.ts';
 import type { AuthUserDto, DashboardStateDto, WorkflowTemplateItemDto } from '../types.ts';
-import { AgentAvatar } from './AgentAvatar.tsx';
+import { Buddy } from './Buddy.tsx';
 import type { RouteKey } from './Sidebar.tsx';
 
 const TEMPLATE_LABELS: Record<string, string> = {
@@ -147,9 +147,7 @@ export function Topbar({
   const templateOptions: ReadonlyArray<WorkflowTemplateItemDto> =
     templates.length > 0 ? templates : [{ fileName: activeTemplateName }];
   const canSwitchActor =
-    authMode === 'demo_mode' ||
-    authUser?.tier === 'PROJECT_ADMIN' ||
-    impersonatingAdmin?.tier === 'PROJECT_ADMIN';
+    authMode === 'demo_mode' || authUser?.tier === 'ADMIN' || impersonatingAdmin?.tier === 'ADMIN';
   const pendingCount = (state?.notifications ?? []).filter(
     (n) => n.requiresHumanAction && !n.resolved,
   ).length;
@@ -256,7 +254,7 @@ export function Topbar({
             aria-haspopup="menu"
           >
             {currentActor ? (
-              <AgentAvatar roleOrStage={currentActor.counterpartAgentRole} size="xs" />
+              <Buddy look="human" size={26} mood="idle" title={currentActor.displayName} />
             ) : null}
             <span>更多工具</span>
             <span className="studio-caret" aria-hidden="true">
@@ -309,7 +307,7 @@ export function Topbar({
                 <div className="studio-popover-section">
                   <div className="studio-popover-label">
                     当前身份：{humanizeText(currentActor?.displayName ?? '默认')}（
-                    {perspective.isAdmin ? '项目总负责人' : '岗位负责人'}）
+                    {perspective.isAdmin ? '管理员' : '普通成员'}）
                   </div>
                   <div className="studio-actor-chips">
                     {roster.map((member) => (
@@ -322,7 +320,7 @@ export function Topbar({
                           setMenuOpen(false);
                         }}
                       >
-                        <AgentAvatar roleOrStage={member.counterpartAgentRole} size="xs" />
+                        <Buddy look="human" size={26} mood="idle" title={member.displayName} />
                         <span>{humanizeText(member.displayName)}</span>
                       </button>
                     ))}

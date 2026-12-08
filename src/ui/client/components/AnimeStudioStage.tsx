@@ -97,11 +97,14 @@ export function AnimeStudioStage({
   nodes,
   onInspectStage,
   onOpenDialogues,
+  titleAs: TitleTag = 'h1',
 }: {
   state: DashboardStateDto;
   nodes: ReadonlyArray<PmCoordinationNodeDto>;
   onInspectStage: (stageId: string, snapshotId?: string) => void;
   onOpenDialogues: (stageId?: string) => void;
+  /** 页面里已有 h1 时，可把演示标题降为 h2，避免重复的一级标题。 */
+  titleAs?: 'h1' | 'h2';
 }) {
   const run = state.run;
   const pipeline = state.stagePipelineOrder ?? [];
@@ -265,7 +268,7 @@ export function AnimeStudioStage({
             <span className="cz-dot is-busy" aria-hidden="true" />
             <span>{subtitle}</span>
           </span>
-          <h1 className="cz-stage-title">{run.title}</h1>
+          <TitleTag className="cz-stage-title">{run.title}</TitleTag>
         </div>
         <div className="cz-stage-controls">
           {nodes.length > 0 ? (

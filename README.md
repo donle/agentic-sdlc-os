@@ -24,10 +24,11 @@
 
 ## 二、 核心系统架构特性
 
-1. **面向全员的多角色协同网站与两级 RBAC 权限体系 (`src/domain/rbac.ts`, `src/engine/RbacGovernanceService.ts`, `src/ui/`)**：
-   - **全员透明共享视野**：产品经理 (`PM`)、体验设计师 (`PD/UX`)、系统架构师 (`Tech Lead`)、研发工程师 (`Engineer`)、测试负责人 (`QA`)、数据分析师 (`DA`) 与项目最高管理员 (`PROJECT_ADMIN`) 登录后共享完整的项目大厅与每个步骤的进展。
-   - **分步协同详情页**：点击任意项目的任意步骤，直观展示 **(1) 当前步骤 Agent 正在做什么与动作分解**、**(2) Agent 跨岗位讨论对话过程与历史结论**、**(3) 本步骤结构化交付物文档**、以及 **(4) 其他团队成员留下的评论与评审意见**。
-   - **专长角色确认与管理员最高权限**：所有成员均可在任意步骤发表团队评论；各步骤的签核放行与冲突拍板由对应专长负责人或顶层管理员执行。
+1. **两级用户系统 + 项目级 Agent 团队 (`src/domain/rbac.ts`, `src/domain/project.ts`, `src/engine/ProjectStore.ts`, `src/ui/`)**：
+   - **用户只有管理员与普通成员**：`ADMIN` 负责创建 Agent 团队、创建项目并填写任务描述、管理账号与全局门禁；`MEMBER` 进入自己 Team 的项目，认领项目内 Agent、管理其知识库/插件，并在对应 Agent 的门禁上留言、Approve / Reject。
+   - **Agent 岗位与用户解耦**：PM / PD / Tech Lead / Engineer / QA / DA 以及自定义岗位属于 AgentProfile / AgentTeam，不再写入用户账号。
+   - **项目级独立配置**：创建项目时把 Agent 团队展开为项目内 `ProjectAgent`，知识库、插件、参数、认领与门禁都以 `projectId` 为作用域；A 项目的修改不会影响 B 项目。
+   - **管理员建项目、成员认领**：项目只能由管理员创建；普通成员不能创建项目或 Agent 团队。同一项目内某个 Agent 先到先得、独占认领，后到成员只读。
 2. **声明式 YAML 工作流 DSL 引擎 (`src/engine/WorkflowDslLoader.ts`, `configs/workflows/`)**：
    - 动态解析 `enterprise_sdlc.yaml`（全栈 6 步骤）与 `backend_api_only.yaml`（纯后端 4 步骤，动态跳过 UI 设计阶段），无需改代码即可按客户微调流程。
 3. **BYOM 混合模型路由网关与脱敏中间件 (`src/patterns/ModelRouterGateway.ts`)**：
@@ -54,3 +55,15 @@ npm run retrospective:eval
 # 4. 编译前端 TypeScript 模块并启动多角色研发协同网站 (默认监听 http://localhost:4300)
 npm start
 ```
+
+---
+
+## 四、 本地演示账号
+
+首次启动会在 `.runtime-data/users.json`（或 PostgreSQL `users` 表为空时）播种本地演示成员，初始口令与用户名相同：
+
+- 管理员：`admin` / `admin`
+- 环节成员：`pm`、`pd`、`arch`、`eng`、`qa`、`da`、`fin_pm`、`fin_eng`（口令同用户名）
+
+> [!WARNING]
+> 这些账号仅用于本地演示与联调。首次登录会强制修改口令；正式部署前请替换初始口令、关闭演示入口，并按 `deploy/.env.example` 配置 `AUTH_REQUIRED=true` 与 TLS。

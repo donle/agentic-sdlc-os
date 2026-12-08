@@ -7,13 +7,12 @@
 
 import * as crypto from 'node:crypto';
 
-import type { AgentRole, WorkflowStageId } from '../../domain/enums.ts';
 import {
   EnterpriseUserAccount,
+  normalizeUserTier,
   resolveTeamMeta,
-  type SpecialistDomain,
+  UserHierarchyTier,
   type SystemPermissionCode,
-  type UserHierarchyTier,
 } from '../../domain/rbac.ts';
 import { RbacGovernanceService } from '../../engine/RbacGovernanceService.ts';
 import {
@@ -34,12 +33,10 @@ export interface AuthUserView {
   department: string;
   teamId: string;
   teamName: string;
-  tier: string;
-  specialistDomain: string;
-  counterpartAgentRole: string;
+  tier: UserHierarchyTier;
   avatarBadge: string;
-  ownedStageIds: string[];
   permissions: SystemPermissionCode[];
+  isAdmin: boolean;
   mustChangePassword: boolean;
   status: string;
 }
@@ -132,10 +129,7 @@ export class SessionService {
     if (!this.rbacService) {
       return;
     }
-    const permissions = RbacGovernanceService.derivePermissionsForRole(
-      user.tier,
-      user.specialistDomain,
-    );
+    const permissions = RbacGovernanceService.derivePermissionsForRole(user.tier);
     const team = resolveTeamMeta(user.teamId, user.teamName);
     const account = new EnterpriseUserAccount({
       userId: user.userId,
@@ -144,10 +138,7 @@ export class SessionService {
       department: user.department,
       teamId: team.teamId,
       teamName: team.teamName,
-      tier: user.tier as UserHierarchyTier,
-      specialistDomain: user.specialistDomain as SpecialistDomain,
-      counterpartAgentRole: user.counterpartAgentRole as AgentRole,
-      ownedStageIds: user.ownedStageIds as WorkflowStageId[],
+      tier: user.tier,
       permissions,
       avatarBadge: user.avatarBadge,
     });
@@ -184,9 +175,10 @@ export class SessionService {
   private loadUsers(): void {
     const existing = this.store.loadAllUsers();
     if (existing && existing.length > 0) {
-      this.users = existing;
+      this.users = existing.map((record) => this.normalizeStoredUser(record));
     } else {
-      // 首次初始化：播种 7 个企业成员（口令=username，首登强制改密；字段与 RbacGovernanceService 严格对齐）
+      // 首次初始化：播种管理员 + 普通成员；口令=username，首登强制改密。
+      // 用户不绑定 Agent 岗位、专业领域或负责阶段；这些属于 AgentTeam / ProjectAgent。
       const seedDefs: Array<{
         userId: string;
         username: string;
@@ -195,11 +187,8 @@ export class SessionService {
         department: string;
         teamId: string;
         teamName: string;
-        tier: 'PROJECT_ADMIN' | 'STAGE_SPECIALIST';
-        specialistDomain: string;
-        counterpartAgentRole: string;
+        tier: UserHierarchyTier;
         avatarBadge: string;
-        ownedStageIds: string[];
       }> = [
         {
           userId: 'user-admin-01',
@@ -209,131 +198,96 @@ export class SessionService {
           department: '企业研发效能与架构治理委员会',
           teamId: 'team-core-platform',
           teamName: '核心产品与协同研发 Team',
-          tier: 'PROJECT_ADMIN',
-          specialistDomain: 'GLOBAL_ADMINISTRATION',
-          counterpartAgentRole: 'SUPERVISOR_AGENT',
-          avatarBadge: '👑 ADMIN',
-          ownedStageIds: [
-            'STAGE_0_INITIATION',
-            'STAGE_1_PM',
-            'STAGE_2_PD',
-            'STAGE_3A_TECH_SPEC',
-            'STAGE_3B_ENGINEER',
-            'STAGE_4_QA',
-            'STAGE_5_DA',
-          ],
+          tier: UserHierarchyTier.ADMIN,
+          avatarBadge: '👑',
         },
         {
           userId: 'user-pm-01',
           username: 'pm',
-          displayName: '陈工 (PM)',
+          displayName: '陈工',
           jobTitle: '资深产品经理',
           department: 'B端核心业务产品部',
           teamId: 'team-core-platform',
           teamName: '核心产品与协同研发 Team',
-          tier: 'STAGE_SPECIALIST',
-          specialistDomain: 'PRODUCT_MANAGEMENT',
-          counterpartAgentRole: 'PM_AGENT',
-          avatarBadge: '📋 PM',
-          ownedStageIds: ['STAGE_0_INITIATION', 'STAGE_1_PM', 'STAGE_2_PD'],
+          tier: UserHierarchyTier.MEMBER,
+          avatarBadge: '👤',
         },
         {
           userId: 'user-pd-01',
           username: 'pd',
-          displayName: '林工 (PD/UX)',
+          displayName: '林工',
           jobTitle: '主任体验与交互设计师',
           department: '企业级设计系统中心 (UED)',
           teamId: 'team-core-platform',
           teamName: '核心产品与协同研发 Team',
-          tier: 'STAGE_SPECIALIST',
-          specialistDomain: 'PRODUCT_DESIGN_UX',
-          counterpartAgentRole: 'PD_AGENT',
-          avatarBadge: '🎨 PD/UX',
-          ownedStageIds: ['STAGE_2_PD'],
+          tier: UserHierarchyTier.MEMBER,
+          avatarBadge: '👤',
         },
         {
           userId: 'user-tech-01',
           username: 'arch',
-          displayName: '赵工 (Tech Lead)',
+          displayName: '赵工',
           jobTitle: '首席系统架构师',
           department: '平台架构与数据安全委员会',
           teamId: 'team-core-platform',
           teamName: '核心产品与协同研发 Team',
-          tier: 'STAGE_SPECIALIST',
-          specialistDomain: 'SYSTEM_ARCHITECTURE',
-          counterpartAgentRole: 'TECH_LEAD_AGENT',
-          avatarBadge: '🏛️ ARCH',
-          ownedStageIds: ['STAGE_3A_TECH_SPEC', 'STAGE_3B_ENGINEER'],
+          tier: UserHierarchyTier.MEMBER,
+          avatarBadge: '👤',
         },
         {
           userId: 'user-eng-01',
           username: 'eng',
-          displayName: '刘工 (Engineer)',
+          displayName: '刘工',
           jobTitle: '高级核心研发工程师',
           department: '核心业务研发工程部',
           teamId: 'team-core-platform',
           teamName: '核心产品与协同研发 Team',
-          tier: 'STAGE_SPECIALIST',
-          specialistDomain: 'SOFTWARE_ENGINEERING',
-          counterpartAgentRole: 'ENGINEER_AGENT',
-          avatarBadge: '💻 ENG',
-          ownedStageIds: ['STAGE_3B_ENGINEER'],
+          tier: UserHierarchyTier.MEMBER,
+          avatarBadge: '👤',
         },
         {
           userId: 'user-qa-01',
           username: 'qa',
-          displayName: '孙工 (QA)',
+          displayName: '孙工',
           jobTitle: '质量保证与自动化测试负责人',
           department: '质量工程与发布保障部',
           teamId: 'team-core-platform',
           teamName: '核心产品与协同研发 Team',
-          tier: 'STAGE_SPECIALIST',
-          specialistDomain: 'QUALITY_ASSURANCE',
-          counterpartAgentRole: 'QA_AGENT',
-          avatarBadge: '🛡️ QA',
-          ownedStageIds: ['STAGE_4_QA'],
+          tier: UserHierarchyTier.MEMBER,
+          avatarBadge: '👤',
         },
         {
           userId: 'user-da-01',
           username: 'da',
-          displayName: '周工 (DA)',
+          displayName: '周工',
           jobTitle: '资深数据分析师',
           department: '商业智能与数据科学部 (BI)',
           teamId: 'team-core-platform',
           teamName: '核心产品与协同研发 Team',
-          tier: 'STAGE_SPECIALIST',
-          specialistDomain: 'DATA_ANALYTICS',
-          counterpartAgentRole: 'DA_AGENT',
-          avatarBadge: '📊 DA',
-          ownedStageIds: ['STAGE_5_DA'],
+          tier: UserHierarchyTier.MEMBER,
+          avatarBadge: '👤',
         },
         {
           userId: 'user-fin-pm-01',
           username: 'fin_pm',
-          displayName: '林敏 (金融PM)',
+          displayName: '林敏',
           jobTitle: '清分产品经理',
           department: '金融清分产品部',
           teamId: 'team-fintech',
           teamName: '金融清分与结算 Team',
-          tier: 'STAGE_SPECIALIST',
-          specialistDomain: 'PRODUCT_MANAGEMENT',
-          counterpartAgentRole: 'PM_AGENT',
-          avatarBadge: '💳 FIN-PM',
-          ownedStageIds: ['STAGE_0_INITIATION', 'STAGE_1_PM', 'STAGE_2_PD'],
+          tier: UserHierarchyTier.MEMBER,
+          avatarBadge: '👤',
         },
         {
           userId: 'user-fin-eng-01',
           username: 'fin_eng',
-          displayName: '周航 (金融研发)',
+          displayName: '周航',
           jobTitle: '结算研发工程师',
           department: '金融结算工程部',
           teamId: 'team-fintech',
           teamName: '金融清分与结算 Team',
-          tier: 'STAGE_SPECIALIST',
-          specialistDomain: 'SOFTWARE_ENGINEERING',
-          counterpartAgentRole: 'ENGINEER_AGENT',
-          avatarBadge: '🏦 FIN-ENG',
-          ownedStageIds: ['STAGE_3B_ENGINEER'],
+          tier: UserHierarchyTier.MEMBER,
+          avatarBadge: '👤',
         },
       ];
       this.users = seedDefs.map((def): AuthUserRecord => ({
@@ -346,6 +300,29 @@ export class SessionService {
       }));
       this.persistUsers();
     }
+  }
+
+  /** 兼容旧 users.json / PG 行：把旧 PROJECT_ADMIN / STAGE_SPECIALIST 映射为新身份并丢弃用户级 Agent 字段。 */
+  private normalizeStoredUser(raw: AuthUserRecord): AuthUserRecord {
+    const record = raw as unknown as Record<string, unknown>;
+    return {
+      userId: String(record.userId ?? ''),
+      username: String(record.username ?? ''),
+      displayName: String(record.displayName ?? ''),
+      jobTitle: String(record.jobTitle ?? '团队成员'),
+      department: String(record.department ?? ''),
+      ...(typeof record.teamId === 'string' ? { teamId: record.teamId } : {}),
+      ...(typeof record.teamName === 'string' ? { teamName: record.teamName } : {}),
+      tier: normalizeUserTier(record.tier),
+      avatarBadge: String(record.avatarBadge ?? '👤'),
+      passwordHash: String(record.passwordHash ?? ''),
+      mustChangePassword: Boolean(record.mustChangePassword),
+      status: record.status === 'DISABLED' ? 'DISABLED' : 'ACTIVE',
+      failedLoginCount: Number.isFinite(Number(record.failedLoginCount))
+        ? Number(record.failedLoginCount)
+        : 0,
+      lockedUntil: typeof record.lockedUntil === 'string' ? record.lockedUntil : null,
+    };
   }
 
   private hashPassword(password: string): string {
@@ -368,13 +345,9 @@ export class SessionService {
       teamId: team.teamId,
       teamName: team.teamName,
       tier: user.tier,
-      specialistDomain: user.specialistDomain,
-      counterpartAgentRole: user.counterpartAgentRole,
       avatarBadge: user.avatarBadge,
-      ownedStageIds: [...user.ownedStageIds],
-      permissions: [
-        ...RbacGovernanceService.derivePermissionsForRole(user.tier, user.specialistDomain),
-      ],
+      permissions: [...RbacGovernanceService.derivePermissionsForRole(user.tier)],
+      isAdmin: user.tier === UserHierarchyTier.ADMIN,
       mustChangePassword: user.mustChangePassword,
       status: user.status,
     };
@@ -388,7 +361,7 @@ export class SessionService {
       this.recordLoginAudit(normalized, false, 'UNKNOWN_USER', clientMeta.ip);
       return { ok: false, reason: 'BAD_PASSWORD' };
     }
-    if (user.status === 'DISABLED') {
+    if (user.status !== 'ACTIVE') {
       this.recordLoginAudit(user.username, false, 'DISABLED', clientMeta.ip);
       return { ok: false, reason: 'DISABLED' };
     }
@@ -488,7 +461,7 @@ export class SessionService {
     }
     const realAdminId = session.impersonatedBy ?? session.userId;
     const admin = this.users.find((u) => u.userId === realAdminId && u.status === 'ACTIVE');
-    if (!admin || admin.tier !== 'PROJECT_ADMIN') {
+    if (!admin || admin.tier !== UserHierarchyTier.ADMIN) {
       return null;
     }
     const target = this.users.find((u) => u.userId === targetUserId && u.status === 'ACTIVE');
@@ -538,7 +511,7 @@ export class SessionService {
     const admin = this.users.find(
       (u) => u.userId === session.impersonatedBy && u.status === 'ACTIVE',
     );
-    if (!admin || admin.tier !== 'PROJECT_ADMIN') {
+    if (!admin || admin.tier !== UserHierarchyTier.ADMIN) {
       return null;
     }
     const clientMeta = normalizeClientMeta(meta);
@@ -612,15 +585,12 @@ export class SessionService {
       teamId?: string;
       teamName?: string;
       tier: string;
-      specialistDomain: string;
-      counterpartAgentRole: string;
-      ownedStageIds: string[];
       avatarBadge?: string;
       tempPassword?: string;
     },
   ): { ok: boolean; user?: AuthUserView; tempPassword?: string; reason?: string } {
     const admin = this.users.find((u) => u.userId === adminUserId && u.status === 'ACTIVE');
-    if (!admin || admin.tier !== 'PROJECT_ADMIN') {
+    if (!admin || admin.tier !== UserHierarchyTier.ADMIN) {
       return { ok: false, reason: '仅项目管理员可创建成员' };
     }
     const normalized = input.username.trim().toLowerCase();
@@ -637,11 +607,8 @@ export class SessionService {
       department: input.department ?? '',
       teamId: team.teamId,
       teamName: team.teamName,
-      tier: input.tier === 'PROJECT_ADMIN' ? 'PROJECT_ADMIN' : 'STAGE_SPECIALIST',
-      specialistDomain: input.specialistDomain,
-      counterpartAgentRole: input.counterpartAgentRole,
+      tier: normalizeUserTier(input.tier),
       avatarBadge: input.avatarBadge ?? '👤',
-      ownedStageIds: [...input.ownedStageIds],
       passwordHash: this.hashPassword(tempPassword),
       mustChangePassword: true,
       status: 'ACTIVE',
@@ -663,30 +630,35 @@ export class SessionService {
       department?: string;
       teamId?: string;
       teamName?: string;
-      tier?: 'PROJECT_ADMIN' | 'STAGE_SPECIALIST';
-      ownedStageIds?: string[];
+      tier?: 'ADMIN' | 'MEMBER';
       status?: 'ACTIVE' | 'DISABLED';
     },
   ): { ok: boolean; user?: AuthUserView; reason?: string } {
     const admin = this.users.find((u) => u.userId === adminUserId && u.status === 'ACTIVE');
-    if (!admin || admin.tier !== 'PROJECT_ADMIN') {
+    if (!admin || admin.tier !== UserHierarchyTier.ADMIN) {
       return { ok: false, reason: '仅项目管理员可修改成员' };
     }
     const target = this.users.find((u) => u.userId === targetUserId);
     if (!target) {
       return { ok: false, reason: '目标用户不存在' };
     }
-    if (patch.status === 'DISABLED' && target.tier === 'PROJECT_ADMIN') {
+    const rawStatus = patch.status as string | undefined;
+    if (rawStatus !== undefined && rawStatus !== 'ACTIVE' && rawStatus !== 'DISABLED') {
+      return { ok: false, reason: '账号状态只能是 ACTIVE 或 DISABLED' };
+    }
+    if (patch.status === 'DISABLED' && target.tier === UserHierarchyTier.ADMIN) {
       const activeAdmins = this.users.filter(
-        (u) => u.tier === 'PROJECT_ADMIN' && u.status === 'ACTIVE' && u.userId !== targetUserId,
+        (u) =>
+          u.tier === UserHierarchyTier.ADMIN && u.status === 'ACTIVE' && u.userId !== targetUserId,
       );
       if (activeAdmins.length === 0) {
         return { ok: false, reason: '不能停用最后一个 ACTIVE 管理员' };
       }
     }
-    if (patch.tier === 'STAGE_SPECIALIST' && target.tier === 'PROJECT_ADMIN') {
+    if (patch.tier === UserHierarchyTier.MEMBER && target.tier === UserHierarchyTier.ADMIN) {
       const activeAdmins = this.users.filter(
-        (u) => u.tier === 'PROJECT_ADMIN' && u.status === 'ACTIVE' && u.userId !== targetUserId,
+        (u) =>
+          u.tier === UserHierarchyTier.ADMIN && u.status === 'ACTIVE' && u.userId !== targetUserId,
       );
       if (activeAdmins.length === 0) {
         return { ok: false, reason: '不能降级最后一个 ACTIVE 管理员' };
@@ -707,10 +679,7 @@ export class SessionService {
       target.teamName = team.teamName;
     }
     if (patch.tier !== undefined) {
-      target.tier = patch.tier === 'PROJECT_ADMIN' ? 'PROJECT_ADMIN' : 'STAGE_SPECIALIST';
-    }
-    if (patch.ownedStageIds !== undefined) {
-      target.ownedStageIds = [...patch.ownedStageIds];
+      target.tier = normalizeUserTier(patch.tier);
     }
     if (patch.status !== undefined) {
       target.status = patch.status;
@@ -726,7 +695,7 @@ export class SessionService {
 
   public resetPassword(adminUserId: string, targetUserId: string): { tempPassword: string } | null {
     const admin = this.users.find((u) => u.userId === adminUserId && u.status === 'ACTIVE');
-    if (!admin || admin.tier !== 'PROJECT_ADMIN') {
+    if (!admin || admin.tier !== UserHierarchyTier.ADMIN) {
       return null;
     }
     const target = this.users.find((u) => u.userId === targetUserId);

@@ -855,10 +855,14 @@ describe('AUDIT-8 / D2 — PostgreSQL 全量同步、PgPersistenceDriver 与 PgU
       assert.ok(store1 instanceof PgUserStore);
 
       const svc1 = new SessionService(store1);
-      assert.equal(fakeAuth.users.size, 7, '首次启动应在 PG 播种 7 个默认企业成员');
+      assert.equal(
+        fakeAuth.users.size,
+        9,
+        '首次启动应在 PG 播种 9 个默认企业成员（核心 Team 7 人 + 金融 Team 2 人）',
+      );
       assert.ok(
-        (fakeAuth.ownedStages.get('user-qa-01')?.size ?? 0) > 0,
-        'user_owned_stages 应写入阶段归属',
+        [...fakeAuth.ownedStages.values()].every((rows) => rows.size === 0),
+        '用户不再绑定阶段归属，user_owned_stages 不应写入任何行',
       );
 
       // 登录写会话（仅存 SHA-256 摘要）与登录审计
@@ -877,10 +881,7 @@ describe('AUDIT-8 / D2 — PostgreSQL 全量同步、PgPersistenceDriver 与 PgU
       const created = svc1.createUser('user-admin-01', {
         username: 'sec_ops',
         displayName: '安全合规官',
-        tier: 'STAGE_SPECIALIST',
-        specialistDomain: 'QUALITY_ASSURANCE',
-        counterpartAgentRole: 'QA_AGENT',
-        ownedStageIds: ['STAGE_4_QA'],
+        tier: 'MEMBER',
         tempPassword: 'InitPass99',
       });
       assert.equal(created.ok, true);
@@ -982,8 +983,8 @@ describe('AUDIT-8 / D2 — PostgreSQL 全量同步、PgPersistenceDriver 与 PgU
       await facade1.submitHumanGateDecision({
         runId: run1.runId,
         snapshotId: pendingSnap.snapshotId,
-        reviewerActor: '林工 (PD/UX)',
-        actorUserId: 'user-pd-01',
+        reviewerActor: '王总管',
+        actorUserId: 'user-admin-01',
         verdict: DecisionVerdict.ARBITRATE_OPTION_A,
         comment: '采纳标准组件方案 A',
       });
@@ -1016,7 +1017,7 @@ describe('AUDIT-8 / D2 — PostgreSQL 全量同步、PgPersistenceDriver 与 PgU
       assert.equal(
         facade2.auditLedger
           .getHumanDecisions(run1.runId)
-          .some((d) => d.reviewerUserId === 'user-pd-01'),
+          .some((d) => d.reviewerUserId === 'user-admin-01'),
         true,
       );
       assert.equal(facade2.eventBus.getNotificationInbox(run1.runId).length, notifCountBefore);

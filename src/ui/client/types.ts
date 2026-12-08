@@ -55,13 +55,10 @@ export interface EnterpriseUserDto {
   readonly department: string;
   readonly teamId?: string;
   readonly teamName?: string;
-  readonly tier: 'PROJECT_ADMIN' | 'STAGE_SPECIALIST';
-  readonly specialistDomain: string;
-  readonly counterpartAgentRole: string;
-  readonly ownedStageIds: ReadonlyArray<string>;
+  readonly tier: 'ADMIN' | 'MEMBER';
   readonly permissions: ReadonlyArray<string>;
   readonly avatarBadge: string;
-  readonly isProjectAdmin: boolean;
+  readonly isAdmin: boolean;
 }
 
 export interface StageAccessEvaluationDto {
@@ -272,6 +269,9 @@ export interface AuditEntryDto {
   readonly branchId: string;
   readonly stageId: string;
   readonly actor: string;
+  readonly actorType?: 'AGENT' | 'USER' | 'ADMIN' | 'SYSTEM';
+  readonly actorUserId?: string;
+  readonly agentId?: string;
   readonly actionType: string;
   readonly summary: string;
   readonly timestampIso: string;
@@ -367,6 +367,9 @@ export interface DashboardStateDto {
   readonly availableTeams?: ReadonlyArray<ProjectTeamDto>;
   readonly rbacContext?: RbacContextDto;
   readonly allRunsList?: ReadonlyArray<RunListItemDto>;
+  readonly project?: ProjectDto;
+  readonly projects?: ReadonlyArray<ProjectDto>;
+  readonly agentTeams?: ReadonlyArray<AgentTeamDto>;
   readonly run?: RunSummaryDto;
   readonly notifications?: ReadonlyArray<NotificationDto>;
   readonly negotiationLogs?: ReadonlyArray<NegotiationTurnDto>;
@@ -408,6 +411,8 @@ export interface DashboardStateDto {
     readonly lastSyncedAtIso: string;
   };
   readonly agentProfiles?: ReadonlyArray<AgentProfileDto>;
+  /** 当前可见项目里的 Agent 副本，只用于显示名字，不进入创建项目的可选目录。 */
+  readonly boundAgentProfiles?: ReadonlyArray<AgentProfileDto>;
   readonly availablePlugins?: ReadonlyArray<AgentPluginManifestDto>;
   readonly workflowBlueprints?: ReadonlyArray<WorkflowBlueprintDto>;
   readonly skillCatalog?: ReadonlyArray<SkillDefinitionDto>;
@@ -671,6 +676,56 @@ export interface TeamSlotBindingDto {
   readonly agentId: string;
 }
 
+export interface AgentTeamSlotDto {
+  readonly slotId: string;
+  readonly slotName: string;
+  readonly agentId: string;
+}
+
+export interface AgentTeamDto {
+  readonly agentTeamId: string;
+  readonly name: string;
+  readonly description: string;
+  readonly teamId: string;
+  readonly teamName: string;
+  readonly slots: ReadonlyArray<AgentTeamSlotDto>;
+  readonly createdByUserId: string;
+  readonly createdAtIso: string;
+  readonly updatedAtIso: string;
+}
+
+export interface ProjectAgentDto {
+  readonly projectAgentId: string;
+  readonly slotId: string;
+  readonly slotName: string;
+  readonly sourceAgentId: string;
+  readonly name: string;
+  readonly avatarEmoji: string;
+  readonly accentColor: string;
+  readonly roleTitle: string;
+  readonly knowledgeBaseIds: ReadonlyArray<string>;
+  readonly pluginIds: ReadonlyArray<string>;
+  readonly skillIds: ReadonlyArray<string>;
+  readonly configVersion: number;
+  readonly claimedByUserId: string | null;
+  readonly claimedAtIso: string | null;
+  readonly updatedAtIso: string;
+}
+
+export interface ProjectDto {
+  readonly projectId: string;
+  readonly name: string;
+  readonly description: string;
+  readonly teamId: string;
+  readonly teamName: string;
+  readonly agentTeamId: string;
+  readonly createdByUserId: string;
+  readonly agents: ReadonlyArray<ProjectAgentDto>;
+  readonly runIds: ReadonlyArray<string>;
+  readonly createdAtIso: string;
+  readonly updatedAtIso: string;
+}
+
 export interface TeamConfigDto {
   readonly teamId: string;
   readonly name: string;
@@ -736,12 +791,10 @@ export interface AuthUserDto {
   readonly department: string;
   readonly teamId?: string;
   readonly teamName?: string;
-  readonly tier: 'PROJECT_ADMIN' | 'STAGE_SPECIALIST' | string;
-  readonly specialistDomain: string;
-  readonly counterpartAgentRole: string;
+  readonly tier: 'ADMIN' | 'MEMBER' | string;
   readonly avatarBadge: string;
-  readonly ownedStageIds: ReadonlyArray<string>;
   readonly permissions: ReadonlyArray<string>;
+  readonly isAdmin: boolean;
   readonly mustChangePassword: boolean;
   readonly status: 'ACTIVE' | 'DISABLED' | string;
 }

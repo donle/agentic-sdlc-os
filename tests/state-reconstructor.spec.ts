@@ -376,8 +376,8 @@ describe('D1 — StateReconstructor 启动恢复测试', () => {
       await facade1.submitHumanGateDecision({
         runId: run1.runId,
         snapshotId: pendingSnap.snapshotId,
-        reviewerActor: '林工 (PD/UX)',
-        actorUserId: 'user-pd-01',
+        reviewerActor: '王总管',
+        actorUserId: 'user-admin-01',
         verdict: DecisionVerdict.ARBITRATE_OPTION_A,
         comment: '批准方案 A 并验证遥测随决策同步落盘',
       });
@@ -397,7 +397,7 @@ describe('D1 — StateReconstructor 启动恢复测试', () => {
       assert.equal(
         facade2.auditLedger
           .getHumanDecisions(run1.runId)
-          .some((d) => d.reviewerUserId === 'user-pd-01'),
+          .some((d) => d.reviewerUserId === 'user-admin-01'),
         true,
       );
       assert.equal(facade2.negotiationMediator.getMaxNegotiationTurns(), 6);

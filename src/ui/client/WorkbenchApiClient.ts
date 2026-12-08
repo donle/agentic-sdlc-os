@@ -8,6 +8,7 @@ import type {
   AgentEvalReportDto,
   AgentPluginManifestDto,
   AgentProfileDto,
+  AgentTeamDto,
   AuthMeDto,
   AuthUserDto,
   DashboardStateDto,
@@ -20,6 +21,7 @@ import type {
   NotificationDto,
   PlaygroundRunResultDto,
   PmChatMessageDto,
+  ProjectDto,
   RagQueryMatchDto,
   RecommendedSquadPresetDto,
   RuntimeLlmGatewayStatusDto,
@@ -275,10 +277,7 @@ export class WorkbenchApiClient {
     department?: string;
     teamId?: string;
     teamName?: string;
-    tier: 'PROJECT_ADMIN' | 'STAGE_SPECIALIST';
-    specialistDomain: string;
-    counterpartAgentRole: string;
-    ownedStageIds: ReadonlyArray<string>;
+    tier: 'ADMIN' | 'MEMBER';
     avatarBadge?: string;
     tempPassword?: string;
   }): Promise<{ user: AuthUserDto; tempPassword?: string }> {
@@ -299,8 +298,7 @@ export class WorkbenchApiClient {
       department?: string;
       teamId?: string;
       teamName?: string;
-      tier?: 'PROJECT_ADMIN' | 'STAGE_SPECIALIST';
-      ownedStageIds?: ReadonlyArray<string>;
+      tier?: 'ADMIN' | 'MEMBER';
       status?: 'ACTIVE' | 'DISABLED';
     },
   ): Promise<AuthUserDto> {
@@ -312,6 +310,90 @@ export class WorkbenchApiClient {
       },
     );
     return data.user;
+  }
+
+  public async listProjects(): Promise<{
+    projects: ReadonlyArray<ProjectDto>;
+    agentTeams: ReadonlyArray<AgentTeamDto>;
+  }> {
+    return await this.requestJson<{
+      projects: ReadonlyArray<ProjectDto>;
+      agentTeams: ReadonlyArray<AgentTeamDto>;
+    }>('/api/projects');
+  }
+
+  public async listAgentTeams(): Promise<ReadonlyArray<AgentTeamDto>> {
+    const data = await this.requestJson<{ teams: ReadonlyArray<AgentTeamDto> }>('/api/agent-teams');
+    return data.teams;
+  }
+
+  public async createAgentTeam(input: {
+    name: string;
+    description?: string;
+    teamId: string;
+    teamName?: string;
+    slots: ReadonlyArray<{ slotId: string; slotName: string; agentId: string }>;
+  }): Promise<AgentTeamDto> {
+    const data = await this.requestJson<{ agentTeam: AgentTeamDto }>('/api/agent-teams', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    return data.agentTeam;
+  }
+
+  public async createProject(input: {
+    name: string;
+    description: string;
+    teamId: string;
+    teamName?: string;
+    agentTeamId: string;
+  }): Promise<ProjectDto> {
+    const data = await this.requestJson<{ project: ProjectDto }>('/api/projects', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    return data.project;
+  }
+
+  public async startProject(
+    projectId: string,
+  ): Promise<{ project: ProjectDto; state: DashboardStateDto }> {
+    return await this.requestJson<{ project: ProjectDto; state: DashboardStateDto }>(
+      `/api/projects/${encodeURIComponent(projectId)}/start`,
+      { method: 'POST', body: JSON.stringify({}) },
+    );
+  }
+
+  public async claimProjectAgent(projectId: string, slotId: string): Promise<ProjectDto> {
+    const data = await this.requestJson<{ project: ProjectDto }>(
+      `/api/projects/${encodeURIComponent(projectId)}/agents/${encodeURIComponent(slotId)}/claim`,
+      { method: 'POST', body: JSON.stringify({}) },
+    );
+    return data.project;
+  }
+
+  public async releaseProjectAgent(projectId: string, slotId: string): Promise<ProjectDto> {
+    const data = await this.requestJson<{ project: ProjectDto }>(
+      `/api/projects/${encodeURIComponent(projectId)}/agents/${encodeURIComponent(slotId)}/release`,
+      { method: 'POST', body: JSON.stringify({}) },
+    );
+    return data.project;
+  }
+
+  public async updateProjectAgent(
+    projectId: string,
+    slotId: string,
+    patch: {
+      knowledgeBaseIds?: ReadonlyArray<string>;
+      pluginIds?: ReadonlyArray<string>;
+      skillIds?: ReadonlyArray<string>;
+    },
+  ): Promise<ProjectDto> {
+    const data = await this.requestJson<{ project: ProjectDto }>(
+      `/api/projects/${encodeURIComponent(projectId)}/agents/${encodeURIComponent(slotId)}`,
+      { method: 'PATCH', body: JSON.stringify(patch) },
+    );
+    return data.project;
   }
 
   public async resetAdminUserPassword(userId: string): Promise<{ tempPassword: string }> {

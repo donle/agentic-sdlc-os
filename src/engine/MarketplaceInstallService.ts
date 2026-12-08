@@ -9,6 +9,7 @@ import { randomBytes } from 'node:crypto';
 import type { AgentConfigStore } from '../agents/config/AgentConfigStore.ts';
 import type { AgentPluginRegistry } from '../agents/plugins/AgentPluginRegistry.ts';
 import { createDefaultAgentProfile, type AgentProfile } from '../domain/agentProfile.ts';
+import { isProjectScopedAgentId } from '../domain/project.ts';
 import {
   getMarketplaceAgentListing,
   getMarketplaceSquadListing,
@@ -216,7 +217,10 @@ export class MarketplaceInstallService {
   private findInstalledAgent(listingId: string): AgentProfile | undefined {
     return this.deps.agentConfigStore
       .listProfiles()
-      .find((profile) => profile.sourceListingId === listingId);
+      .find(
+        (profile) =>
+          profile.sourceListingId === listingId && !isProjectScopedAgentId(profile.agentId),
+      );
   }
 
   private cloneAgentFromListing(listing: MarketplaceAgentListing): AgentProfile {

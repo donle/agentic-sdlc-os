@@ -9,11 +9,12 @@
  * - 支持挂载 `BuiltinAgentRuntime`（一等公民）或 `AcpRuntimeAdapter`（可选外部 ACP 扩展）。
  */
 
-import { DynamicJsonArtifactContract } from '../domain/contracts.ts';
+import { DynamicJsonArtifactContract, type IDomainArtifactContract } from '../domain/contracts.ts';
 import type { AgentDialogueTurn } from '../domain/models.ts';
 import type { AgentProfile } from '../domain/agentProfile.ts';
 import {
   AgentRole,
+  BusinessRiskLevel,
   IntentFulfillmentStatus,
   ModelRoutingTier,
   SnapshotLifecycleState,
@@ -590,7 +591,7 @@ export class ConfigurableWorkerAgent {
       producerRole: String(this.role),
       outputSchema: this.outputSchema,
     });
-    if (!parsed.ok || !(parsed.artifact instanceof DynamicJsonArtifactContract)) {
+    if (!parsed.ok || !parsed.artifact) {
       return {
         artifact: null,
         parsedRaw,
@@ -607,8 +608,17 @@ export class ConfigurableWorkerAgent {
         stage: 'contract',
       };
     }
+    const artifact =
+      parsed.artifact instanceof DynamicJsonArtifactContract
+        ? parsed.artifact
+        : wrapStageArtifactForDag(
+            String(this.stageId),
+            String(this.role),
+            parsed.artifact,
+            parsedRaw,
+          );
     return {
-      artifact: parsed.artifact,
+      artifact,
       parsedRaw,
       violations: [],
       stage: 'ok',
@@ -683,4 +693,46 @@ export class ConfigurableWorkerAgent {
       }),
     );
   }
+}
+
+function readDeclaredRisk(raw: unknown): BusinessRiskLevel {
+  if (
+    raw === BusinessRiskLevel.LOW ||
+    raw === BusinessRiskLevel.MEDIUM ||
+    raw === BusinessRiskLevel.HIGH ||
+    raw === BusinessRiskLevel.CRITICAL
+  ) {
+    return raw;
+  }
+  return BusinessRiskLevel.LOW;
+}
+
+/** 标准阶段契约进入 DAG 时，保留原字段并补上门禁需要的风险/质询标记。 */
+function wrapStageArtifactForDag(
+  stageId: string,
+  producerRole: string,
+  artifact: IDomainArtifactContract,
+  raw: Record<string, unknown>,
+): DynamicJsonArtifactContract {
+  const designNote =
+    typeof raw.designChallengeNote === 'string' ? raw.designChallengeNote.trim() : '';
+  const challengeNote =
+    typeof raw.challengeNote === 'string' && raw.challengeNote.trim().length > 0
+      ? raw.challengeNote.trim()
+      : designNote.length > 0
+        ? designNote
+        : null;
+  return new DynamicJsonArtifactContract({
+    stageId,
+    producerRole: artifact.producerRole || producerRole,
+    contractType: artifact.contractType,
+    summary: artifact.summary,
+    coreRequirementIds: artifact.coreRequirementIds,
+    payload: raw,
+    riskFlags: Array.isArray(raw.riskFlags) ? raw.riskFlags.map(String) : [],
+    declaredRiskLevel: readDeclaredRisk(raw.declaredRiskLevel),
+    challengeNote,
+    passed: raw.passed !== false,
+    ...(artifact.agentRationale ? { agentRationale: artifact.agentRationale } : {}),
+  });
 }

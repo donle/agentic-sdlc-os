@@ -1,40 +1,37 @@
 /**
  * @file rbac.ts
- * @description 企业级多层级用户体系与基于角色的访问控制 (RBAC) 领域模型。
+ * @description 用户权限模型。
  *
- * 设计层级：
- * 1. 访客：未登录。只看对外首页和示例效果，进不了工作室、市集或别人的项目。
- * 2. 成员 (`STAGE_SPECIALIST`)：登录后进入自己的工作室，可在配置市集里挑选 Agent 并组成自己的小队。
- * 3. 管理员 (`PROJECT_ADMIN`)：在成员能力之外，管理账号层级、工作流规矩，并可代任其他成员。
+ * 用户系统只有两种身份：
+ * 1. `ADMIN`：管理员。管理账号、Agent 团队、项目、工作流与全局门禁。
+ * 2. `MEMBER`：普通成员。进入团队项目、认领项目内 Agent、管理已认领 Agent 的
+ *    项目级知识库/插件，并在该 Agent 的门禁上留言、Approve / Reject。
+ *
+ * Agent 的岗位（PM / PD / Tech Lead / Engineer / QA / DA 或自定义角色）属于
+ * `AgentProfile` / `AgentTeam` 域，不再写入用户账号，也不再用用户字段判断阶段归属。
  */
 
-import { AgentRole, WorkflowStageId } from './enums.ts';
+import { WorkflowStageId } from './enums.ts';
 
-/**
- * 用户层级枚举：顶层管理员 vs 环节专业员工
- */
+/** 用户身份：只有管理员与普通成员。 */
 export const UserHierarchyTier = {
-  PROJECT_ADMIN: 'PROJECT_ADMIN',
-  STAGE_SPECIALIST: 'STAGE_SPECIALIST',
+  ADMIN: 'ADMIN',
+  MEMBER: 'MEMBER',
 } as const;
 export type UserHierarchyTier = (typeof UserHierarchyTier)[keyof typeof UserHierarchyTier];
 
-/**
- * 员工专长领域枚举
- */
-export const SpecialistDomain = {
-  GLOBAL_ADMINISTRATION: 'GLOBAL_ADMINISTRATION',
-  PRODUCT_MANAGEMENT: 'PRODUCT_MANAGEMENT',
-  PRODUCT_DESIGN_UX: 'PRODUCT_DESIGN_UX',
-  SYSTEM_ARCHITECTURE: 'SYSTEM_ARCHITECTURE',
-  SOFTWARE_ENGINEERING: 'SOFTWARE_ENGINEERING',
-  QUALITY_ASSURANCE: 'QUALITY_ASSURANCE',
-  DATA_ANALYTICS: 'DATA_ANALYTICS',
-} as const;
-export type SpecialistDomain = (typeof SpecialistDomain)[keyof typeof SpecialistDomain];
+/** 兼容旧账号数据的只读映射（仅迁移期使用）。 */
+export function normalizeUserTier(raw: unknown): UserHierarchyTier {
+  const value = typeof raw === 'string' ? raw.trim().toUpperCase() : '';
+  if (value === 'ADMIN' || value === 'PROJECT_ADMIN') {
+    return UserHierarchyTier.ADMIN;
+  }
+  return UserHierarchyTier.MEMBER;
+}
 
 /**
- * 系统预置的细粒度权限码
+ * 系统预置的细粒度权限码。
+ * 用户级权限只区分管理员与成员；Agent/项目范围的权限由项目认领（ProjectAgentClaim）判定。
  */
 export const SystemPermissionCode = {
   VIEW_SHARED_WORKFLOW: 'VIEW_SHARED_WORKFLOW',
@@ -102,7 +99,10 @@ export function resolveTeamMeta(
 }
 
 /**
- * 企业用户账号实体
+ * 用户账号实体。
+ *
+ * 注意：这里不再保存 `specialistDomain` / `counterpartAgentRole` / `ownedStageIds`。
+ * 这些概念属于 Agent 资产或项目级认领，不属于用户。
  */
 export class EnterpriseUserAccount {
   public readonly userId: string;
@@ -112,9 +112,6 @@ export class EnterpriseUserAccount {
   public readonly teamId: string;
   public readonly teamName: string;
   public readonly tier: UserHierarchyTier;
-  public readonly specialistDomain: SpecialistDomain;
-  public readonly counterpartAgentRole: AgentRole;
-  public readonly ownedStageIds: ReadonlyArray<WorkflowStageId>;
   public readonly permissions: ReadonlyArray<SystemPermissionCode>;
   public readonly avatarBadge: string;
 
@@ -126,9 +123,6 @@ export class EnterpriseUserAccount {
     teamId?: string;
     teamName?: string;
     tier: UserHierarchyTier;
-    specialistDomain: SpecialistDomain;
-    counterpartAgentRole: AgentRole;
-    ownedStageIds: ReadonlyArray<WorkflowStageId>;
     permissions: ReadonlyArray<SystemPermissionCode>;
     avatarBadge: string;
   }) {
@@ -140,23 +134,16 @@ export class EnterpriseUserAccount {
     this.teamId = team.teamId;
     this.teamName = team.teamName;
     this.tier = params.tier;
-    this.specialistDomain = params.specialistDomain;
-    this.counterpartAgentRole = params.counterpartAgentRole;
-    this.ownedStageIds = [...params.ownedStageIds];
     this.permissions = [...params.permissions];
     this.avatarBadge = params.avatarBadge;
   }
 
-  public isProjectAdmin(): boolean {
-    return this.tier === UserHierarchyTier.PROJECT_ADMIN;
+  public isAdmin(): boolean {
+    return this.tier === UserHierarchyTier.ADMIN;
   }
 
   public hasPermission(code: SystemPermissionCode): boolean {
-    return this.permissions.includes(code);
-  }
-
-  public ownsStage(stageId: WorkflowStageId): boolean {
-    return this.isProjectAdmin() || this.ownedStageIds.includes(stageId);
+    return this.isAdmin() || this.permissions.includes(code);
   }
 
   public toSerializableRecord(): Record<string, unknown> {
@@ -168,18 +155,17 @@ export class EnterpriseUserAccount {
       teamId: this.teamId,
       teamName: this.teamName,
       tier: this.tier,
-      specialistDomain: this.specialistDomain,
-      counterpartAgentRole: this.counterpartAgentRole,
-      ownedStageIds: this.ownedStageIds,
       permissions: this.permissions,
       avatarBadge: this.avatarBadge,
-      isProjectAdmin: this.isProjectAdmin(),
+      isAdmin: this.isAdmin(),
+      isProjectAdmin: this.isAdmin(),
     };
   }
 }
 
 /**
- * 针对某一特定阶段门禁的权限评估结果
+ * 针对某一特定阶段门禁的权限评估结果。
+ * 用户级只判断管理员；具体项目中的认领人权限由 ProjectAccessService 叠加。
  */
 export interface StageAccessEvaluation {
   readonly stageId: WorkflowStageId;

@@ -29,6 +29,9 @@ export class AuditTrailEntry {
       branchId: String(raw.branchId ?? ''),
       stageId: String(raw.stageId ?? 'STAGE_1_PM') as WorkflowStageId,
       actor: String(raw.actor ?? ''),
+      actorType: (raw.actorType as 'AGENT' | 'USER' | 'ADMIN' | 'SYSTEM' | undefined) ?? undefined,
+      actorUserId: raw.actorUserId ? String(raw.actorUserId) : undefined,
+      agentId: raw.agentId ? String(raw.agentId) : undefined,
       actionType: String(raw.actionType ?? ''),
       summary: String(raw.summary ?? ''),
       metadata: rawMetadata,
@@ -41,6 +44,9 @@ export class AuditTrailEntry {
   public readonly branchId: string;
   public readonly stageId: WorkflowStageId;
   public readonly actor: string;
+  public readonly actorType: 'AGENT' | 'USER' | 'ADMIN' | 'SYSTEM';
+  public readonly actorUserId?: string;
+  public readonly agentId?: string;
   public readonly actionType: string;
   public readonly summary: string;
   public readonly metadata: Readonly<Record<string, unknown>>;
@@ -52,6 +58,9 @@ export class AuditTrailEntry {
     branchId: string;
     stageId: WorkflowStageId;
     actor: string;
+    actorType?: 'AGENT' | 'USER' | 'ADMIN' | 'SYSTEM';
+    actorUserId?: string;
+    agentId?: string;
     actionType: string;
     summary: string;
     metadata?: Record<string, unknown>;
@@ -63,6 +72,15 @@ export class AuditTrailEntry {
     this.branchId = params.branchId;
     this.stageId = params.stageId;
     this.actor = params.actor;
+    this.actorType =
+      params.actorType ??
+      (params.actionType.startsWith('AGENT_') || params.actionType.startsWith('NOTIFICATION_')
+        ? 'AGENT'
+        : params.actionType.startsWith('VERDICT_') || params.actionType.startsWith('USER_')
+          ? 'USER'
+          : 'SYSTEM');
+    this.actorUserId = params.actorUserId;
+    this.agentId = params.agentId;
     this.actionType = params.actionType;
     this.summary = params.summary;
     this.metadata = params.metadata ? { ...params.metadata } : {};
@@ -103,6 +121,8 @@ export class ImmutableAuditLedger implements IWorkflowEventObserver {
         branchId: event.branchId,
         stageId: event.stageId,
         actor: event.agentRole,
+        actorType: 'AGENT',
+        agentId: event.agentRole,
         actionType: `AGENT_${event.lifecycleState}`,
         summary: event.headline,
         metadata: { ...event.detailPayload },
@@ -118,6 +138,8 @@ export class ImmutableAuditLedger implements IWorkflowEventObserver {
         branchId: notification.branchId,
         stageId: notification.stageId,
         actor: notification.senderRole,
+        actorType: 'AGENT',
+        agentId: notification.senderRole,
         actionType: `NOTIFICATION_${notification.category}`,
         summary: notification.title,
         metadata: {
@@ -141,6 +163,8 @@ export class ImmutableAuditLedger implements IWorkflowEventObserver {
         branchId: decision.branchId,
         stageId: decision.stageId,
         actor: decision.reviewerActor,
+        actorType: decision.reviewerUserId ? 'USER' : 'SYSTEM',
+        ...(decision.reviewerUserId ? { actorUserId: decision.reviewerUserId } : {}),
         actionType: `VERDICT_${decision.verdict}`,
         summary: `[责任签核: ${decision.reviewerActor}] 对快照 [${decision.snapshotId}] 做出裁决 [${decision.verdict}]：${decision.comment}`,
         metadata: {
@@ -210,6 +234,11 @@ export class ImmutableAuditLedger implements IWorkflowEventObserver {
       return [...this.humanDecisions];
     }
     return this.humanDecisions.filter((d) => d.runId === runId);
+  }
+
+  /** 记录认领、配置修改、门禁留言等用户操作（与 Agent 事件区分）。 */
+  public recordUserOperation(entry: AuditTrailEntry): void {
+    this.recordAuditEntry(entry);
   }
 
   public getAuditTimeline(runId?: string): ReadonlyArray<AuditTrailEntry> {

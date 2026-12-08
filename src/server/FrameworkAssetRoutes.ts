@@ -264,7 +264,7 @@ export async function tryHandleFrameworkAssetRoute(ctx: FrameworkRouteContext): 
 
   if (method === 'GET' && pathname === '/api/agents') {
     assertReadAccess(ctx);
-    const profiles = orchestrator.agentConfigStore.listProfiles();
+    const profiles = orchestrator.agentConfigStore.listCatalogProfiles();
     const evalReports = orchestrator.playgroundService.exportEvalReports();
     sendJson(res, 200, { ok: true, data: { agents: profiles, evalReports } });
     return true;
@@ -758,8 +758,8 @@ export async function tryHandleFrameworkAssetRoute(ctx: FrameworkRouteContext): 
       const requestedTeamId = typeof body.teamId === 'string' ? body.teamId.trim() : undefined;
       const requestedTeamName =
         typeof body.teamName === 'string' ? body.teamName.trim() : undefined;
-      const teamId = user.isProjectAdmin() ? (requestedTeamId ?? user.teamId) : user.teamId;
-      const teamName = user.isProjectAdmin() ? (requestedTeamName ?? user.teamName) : user.teamName;
+      const teamId = user.isAdmin() ? (requestedTeamId ?? user.teamId) : user.teamId;
+      const teamName = user.isAdmin() ? (requestedTeamName ?? user.teamName) : user.teamName;
 
       const runState = await orchestrator.startBlueprintWorkflow({
         blueprintId,

@@ -366,7 +366,7 @@ describe('P2-2 & §14 Backend G1-G4/G6 + UI v2 契约与 Meridian Kit 接入校�
     }
   });
 
-  it('5. G5 & §12：artifactParsers 兼容全部 6 类交付物 + 缺字段降级，且 perspective 正确区分 L3 管理员与 L2/L1 专家', () => {
+  it('5. G5 & §12：artifactParsers 兼容全部 6 类交付物 + 缺字段降级，且 perspective 正确区分管理员与普通成员', () => {
     const daParsed = parseStageArtifact('DATA_ANALYSIS_ARTIFACT_CONTRACT', {
       summary: 'DA OK',
       coreRequirementIds: ['R1'],
@@ -401,24 +401,21 @@ describe('P2-2 & §14 Backend G1-G4/G6 + UI v2 契约与 Meridian Kit 接入校�
         displayName: '陈工 (PM)',
         jobTitle: '产品经理',
         department: '产研部',
-        tier: 'STAGE_SPECIALIST',
-        specialistDomain: 'PRODUCT_MANAGEMENT',
-        counterpartAgentRole: 'PM_AGENT',
-        ownedStageIds: ['STAGE_1_PM'],
+        tier: 'MEMBER',
+        isAdmin: false,
         permissions: ['VIEW_SHARED_WORKFLOW', 'APPROVE_ASSIGNED_STAGE_GATE'],
         avatarBadge: 'PM',
-        isProjectAdmin: false,
       },
       roster: [],
       stageAccessMatrix: {
         STAGE_1_PM: {
           stageId: 'STAGE_1_PM',
           canViewSharedArtifact: true,
-          canApproveOrArbitrate: true,
-          isDirectDomainOwner: true,
+          canApproveOrArbitrate: false,
+          isDirectDomainOwner: false,
           isAdminOverride: false,
-          requiredSpecialistRoles: ['PM_AGENT'],
-          denialReason: null,
+          requiredSpecialistRoles: ['项目管理员', '该 Agent 的认领人'],
+          denialReason: '需先在该项目中认领对应 Agent',
         },
         STAGE_3A_TECH_SPEC: {
           stageId: 'STAGE_3A_TECH_SPEC',
@@ -426,30 +423,31 @@ describe('P2-2 & §14 Backend G1-G4/G6 + UI v2 契约与 Meridian Kit 接入校�
           canApproveOrArbitrate: false,
           isDirectDomainOwner: false,
           isAdminOverride: false,
-          requiredSpecialistRoles: ['TECH_LEAD_AGENT'],
-          denialReason: '仅技术负责人可签核架构门禁',
+          requiredSpecialistRoles: ['项目管理员', '该 Agent 的认领人'],
+          denialReason: '需先在该项目中认领对应 Agent',
         },
       },
       allowSpecialistCrossStageRollback: true,
     };
 
-    const specialistPerspective = derivePerspective(pmRbac);
-    assert.equal(specialistPerspective.level, 'L2_L1');
-    assert.equal(specialistPerspective.getStageDensity('STAGE_1_PM'), 'L2');
-    assert.equal(specialistPerspective.getStageDensity('STAGE_3A_TECH_SPEC'), 'L1');
-    assert.equal(specialistPerspective.canApproveStage('STAGE_1_PM'), true);
-    assert.equal(specialistPerspective.canApproveStage('STAGE_3A_TECH_SPEC'), false);
+    const memberPerspective = derivePerspective(pmRbac);
+    assert.equal(memberPerspective.level, 'MEMBER');
+    assert.equal(memberPerspective.getStageDensity('STAGE_1_PM'), 'L2');
+    assert.equal(memberPerspective.getStageDensity('STAGE_3A_TECH_SPEC'), 'L2');
+    assert.equal(memberPerspective.canApproveStage('STAGE_1_PM'), false);
+    assert.equal(memberPerspective.canApproveStage('STAGE_3A_TECH_SPEC'), false);
     assert.equal(
-      specialistPerspective.getDenialReason('STAGE_3A_TECH_SPEC'),
-      '仅技术负责人可签核架构门禁',
+      memberPerspective.getDenialReason('STAGE_3A_TECH_SPEC'),
+      '需先在该项目中认领对应 Agent',
     );
 
     const adminPerspective = derivePerspective({
       ...pmRbac,
-      currentUser: { ...pmRbac.currentUser, tier: 'PROJECT_ADMIN', isProjectAdmin: true },
+      currentUser: { ...pmRbac.currentUser, tier: 'ADMIN', isAdmin: true },
     });
-    assert.equal(adminPerspective.level, 'L3');
+    assert.equal(adminPerspective.level, 'ADMIN');
     assert.equal(adminPerspective.getStageDensity('STAGE_3A_TECH_SPEC'), 'L2');
+    assert.equal(adminPerspective.canApproveStage('STAGE_3A_TECH_SPEC'), true);
   });
 
   it('6. P2-2 防编造与 Meridian UI Kit 全视图接入静态审计', () => {

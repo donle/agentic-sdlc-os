@@ -80,9 +80,18 @@ export function syncDynamicPersonas(
     DYNAMIC_PERSONAS.set(p.agentId, persona);
   }
 
+  const builtinRoleByStage: Record<string, string> = {
+    STAGE_1_PM: 'PM_AGENT',
+    STAGE_2_PD: 'PD_AGENT',
+    STAGE_3A_TECH_SPEC: 'TECH_LEAD_AGENT',
+    STAGE_3B_ENGINEER: 'ENGINEER_AGENT',
+    STAGE_4_QA: 'QA_AGENT',
+    STAGE_5_DA: 'DA_AGENT',
+  };
   for (const node of blueprint?.nodes ?? []) {
     dynStages[node.nodeId] = node.slotName;
     const bound = node.boundAgentId ? profileById.get(node.boundAgentId) : undefined;
+    const builtinStageRole = builtinRoleByStage[node.nodeId];
     if (bound && DYNAMIC_PERSONAS.has(bound.agentId)) {
       const base = DYNAMIC_PERSONAS.get(bound.agentId)!;
       DYNAMIC_PERSONAS.set(node.nodeId, {
@@ -91,12 +100,15 @@ export function syncDynamicPersonas(
         codename: node.slotName,
         paperLabel: node.slotName.slice(0, 4),
       });
-    } else if (!AGENT_PERSONAS[node.nodeId]) {
+    } else if (
+      !(builtinStageRole && AGENT_PERSONAS[builtinStageRole]) &&
+      !AGENT_PERSONAS[node.nodeId]
+    ) {
       DYNAMIC_PERSONAS.set(node.nodeId, {
         role: node.nodeId,
         stageId: node.nodeId,
         codename: node.slotName,
-        personName: node.boundAgentId ? node.boundAgentId : '待装配空位',
+        personName: node.slotName || '待装配空位',
         roleTitle: node.responsibilityPrompt.slice(0, 28) || node.slotName,
         avatarSrc: avatarFromSeed(node.nodeId),
         accentColor: '#64748b',

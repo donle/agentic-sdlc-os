@@ -77,7 +77,7 @@ export class MetaArchitectService {
       throw new Error('请描述业务目标，Meta-Architect 才能自动设计工作流蓝图');
     }
 
-    const existingAgents = this.agentConfigStore.listProfiles({ status: 'READY' });
+    const existingAgents = this.agentConfigStore.listCatalogProfiles({ status: 'READY' });
     const existingSkills = this.skillRegistry.listSkills();
     const existingKbs = this.kbEngine.listKnowledgeBases();
     const autoBind = params.autoBindReadyAgents !== false;
